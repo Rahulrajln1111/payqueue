@@ -1,0 +1,487 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>PayQueue — Interactive CS559 System Design Presentation</title>
+<style>
+  :root {
+    --bg: #0f172a;
+    --panel: #1e293b;
+    --card: #f8fafc;
+    --ink: #0f172a;
+    --muted: #475569;
+    --blue: #2563eb;
+    --green: #16a34a;
+    --amber: #d97706;
+    --red: #dc2626;
+    --indigo: #4f46e5;
+    --teal: #0d9488;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    background: var(--bg);
+    color: var(--ink);
+    height: 100vh;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+  header.topbar {
+    background: #020617;
+    color: #e2e8f0;
+    padding: 8px 20px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    border-bottom: 1px solid #334155;
+    gap: 12px;
+  }
+  .brand { font-weight: 800; font-size: 14px; letter-spacing: 0.03em; color: #60a5fa; }
+  .nav-pills { display: flex; gap: 6px; flex-wrap: wrap; }
+  .nav-pills button {
+    background: #1e293b; color: #cbd5e1; border: 1px solid #334155;
+    padding: 5px 11px; border-radius: 999px; font-size: 12px; font-weight: 600;
+    cursor: pointer; transition: 0.15s;
+  }
+  .nav-pills button:hover { background: #334155; color: #fff; }
+  .nav-pills button.active { background: var(--blue); border-color: var(--blue); color: #fff; }
+  main.stage {
+    flex: 1; display: flex; align-items: center; justify-content: center;
+    padding: 18px 28px; overflow: hidden;
+  }
+  .slide {
+    display: none; width: 100%; max-width: 1240px; height: 100%; max-height: 700px;
+    background: #ffffff; border-radius: 16px; box-shadow: 0 24px 60px rgba(0,0,0,0.45);
+    padding: 28px 36px; overflow-y: auto; flex-direction: column; gap: 16px;
+  }
+  .slide.active { display: flex; }
+  .slide.hero { background: linear-gradient(135deg, #0f172a 0%, #1e293b 100%); color: #f8fafc; justify-content: center; }
+  .eyebrow { font-size: 11px; font-weight: 800; text-transform: uppercase; letter-spacing: 0.08em; color: var(--blue); }
+  .hero .eyebrow { color: #60a5fa; }
+  h1 { font-size: 36px; line-height: 1.18; font-weight: 800; }
+  h2 { font-size: 25px; line-height: 1.25; font-weight: 800; color: var(--ink); }
+  .sub { font-size: 14px; color: var(--muted); }
+  .hero .sub { color: #cbd5e1; font-size: 16px; max-width: 900px; }
+  .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; flex: 1; align-content: start; }
+  .grid-3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; }
+  .grid-4 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; }
+  .card {
+    background: var(--card); border: 1px solid #cbd5e1; border-left: 5px solid var(--blue);
+    border-radius: 12px; padding: 15px 18px; display: flex; flex-direction: column; gap: 8px;
+  }
+  .card.green { border-left-color: var(--green); background: #f0fdf4; }
+  .card.amber { border-left-color: var(--amber); background: #fffbeb; }
+  .card.red   { border-left-color: var(--red);   background: #fef2f2; }
+  .card.indigo{ border-left-color: var(--indigo);background: #eef2ff; }
+  .hero .card { background: rgba(30,41,59,0.85); border-color: #475569; color: #f1f5f9; }
+  .badge {
+    display: inline-block; align-self: flex-start; font-size: 10px; font-weight: 800;
+    text-transform: uppercase; padding: 3px 8px; border-radius: 6px; background: var(--blue); color: #fff;
+  }
+  .card.green .badge { background: var(--green); }
+  .card.amber .badge { background: var(--amber); }
+  .card.red   .badge { background: var(--red); }
+  .card.indigo .badge{ background: var(--indigo); }
+  .card h3 { font-size: 16px; font-weight: 800; }
+  .card ul { padding-left: 18px; font-size: 13.5px; line-height: 1.5; color: #334155; display: flex; flex-direction: column; gap: 5px; }
+  .hero .card p { color: #cbd5e1; font-size: 13px; }
+  .kpi { background: #f8fafc; border: 2px solid var(--blue); border-radius: 12px; padding: 12px; text-align: center; }
+  .kpi strong { display: block; font-size: 24px; color: var(--blue); font-weight: 800; }
+  .kpi span { font-size: 12px; color: var(--muted); font-weight: 600; }
+  .sim-box {
+    background: #0f172a; color: #f8fafc; border-radius: 12px; padding: 16px;
+    display: flex; flex-direction: column; gap: 12px;
+  }
+  .btn-row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  button.act {
+    background: var(--blue); color: #fff; border: none; border-radius: 8px;
+    padding: 7px 13px; font-size: 12.5px; font-weight: 700; cursor: pointer;
+  }
+  button.act.green { background: var(--green); }
+  button.act.red   { background: var(--red); }
+  button.act.amber { background: var(--amber); }
+  button.act.ghost { background: #334155; }
+  .slots { display: flex; gap: 6px; flex-wrap: wrap; min-height: 38px; align-items: center; }
+  .chip {
+    padding: 5px 9px; border-radius: 7px; font-size: 11.5px; font-weight: 700;
+    background: #1e293b; border: 1px solid #475569; color: #e2e8f0;
+  }
+  .chip.held { background: #14532d; border-color: #22c55e; color: #dcfce7; }
+  .chip.wait { background: #78350f; border-color: #f59e0b; color: #fef3c7; }
+  .chip.sold { background: #1e3a8a; border-color: #60a5fa; color: #dbeafe; }
+  .chip.purged { background: #450a0a; border-color: #f87171; color: #fecaca; }
+  .log-line { font-family: monospace; font-size: 12px; color: #93c5fd; background: #020617; padding: 8px 10px; border-radius: 8px; min-height: 34px; }
+  img.fig { width: 100%; max-height: 330px; object-fit: contain; border-radius: 8px; border: 1px solid #e2e8f0; background: #fff; }
+  footer.botbar {
+    background: #020617; color: #94a3b8; padding: 8px 20px; display: flex;
+    justify-content: space-between; align-items: center; font-size: 12px; border-top: 1px solid #334155;
+  }
+  .ctrl button {
+    background: #1e293b; color: #fff; border: 1px solid #475569; border-radius: 6px;
+    padding: 5px 14px; cursor: pointer; font-weight: 700; margin-left: 6px;
+  }
+  table.clean { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+  table.clean th, table.clean td { border-bottom: 1px solid #cbd5e1; padding: 7px 9px; text-align: left; }
+  table.clean th { background: #f1f5f9; font-weight: 800; color: var(--ink); }
+</style>
+</head>
+<body>
+
+<header class="topbar">
+  <div class="brand">PAYQUEUE · CS559 INTERACTIVE DECK</div>
+  <div class="nav-pills" id="navPills"></div>
+</header>
+
+<main class="stage">
+
+  <!-- SLIDE 1 -->
+  <section class="slide hero active" data-title="1. Intro">
+    <span class="eyebrow">CS559 System Design · Sub-Theme 2 · IIT Bhilai</span>
+    <h1>PayQueue: Flash-Sale Bus Booking<br/>Without Melting Checkout</h1>
+    <p class="sub">A Distributed Two-Stage Payment-Queue Platform with RFC 5905 Stratum-1 NTP Fair Admission, Power-of-Two-Choices Load Balancing, Stripe/Razorpay Orchestration, and FIO Storage Characterization.</p>
+    <div class="grid-3">
+      <div class="card"><h3>Om Anand (12341510)</h3><p>System Architecture, Data Model &amp; REST/SSE APIs</p></div>
+      <div class="card"><h3>Rahul Razz (12341690)</h3><p>Dual-Queue Engine, NTP Load Balancer &amp; Booking FSM</p></div>
+      <div class="card"><h3>Roshan Raj (12341830)</h3><p>Payment Convergence, Simulator &amp; Lab 10 FIO Analysis</p></div>
+    </div>
+    <div class="grid-4">
+      <div class="kpi"><strong>4 Live VPS</strong><span>10.1.75.51 :3289 &rarr; :3290–92</span></div>
+      <div class="kpi"><strong>216 &rarr; 0</strong><span>Cross-Node Races Fixed by NTP</span></div>
+      <div class="kpi"><strong>439.4 RPS</strong><span>200 Clients · 0.0% Errors</span></div>
+      <div class="kpi"><strong>31.7k IOPS</strong><span>Lab 10 FIO Storage Verified</span></div>
+    </div>
+  </section>
+
+  <!-- SLIDE 2: INTERACTIVE DUAL-QUEUE SIMULATOR -->
+  <section class="slide" data-title="2. Interactive Queue">
+    <div>
+      <span class="eyebrow">Beginner Intuition + Interactive Playground</span>
+      <h2>Try the Two-Stage Payment Queue Live! (Capacity S = 6 Seats)</h2>
+      <p class="sub">Click the buttons below to simulate a flash-sale burst, bank declines, hold expiries, and automatic FIFO promotions.</p>
+    </div>
+    <div class="sim-box">
+      <div class="btn-row">
+        <button class="act" onclick="simJoin(4)">+4 Riders Join Burst</button>
+        <button class="act green" onclick="simPayOk()">&#10003; 1 Admitted Rider Pays</button>
+        <button class="act red" onclick="simDecline()">&#10007; Decline UPI (fail@okhdfc)</button>
+        <button class="act amber" onclick="simExpire()">&#9201; Expire 1 Seat Hold</button>
+        <button class="act ghost" onclick="simReset()">Reset Bus (6 Seats)</button>
+        <span id="simStats" style="margin-left:auto;font-size:12.5px;font-weight:700;color:#86efac;"></span>
+      </div>
+      <div>
+        <div style="font-size:11.5px;color:#86efac;font-weight:700;margin-bottom:4px;">STAGE 2 · PAYMENT QUEUE (Bounded &le; Unsold Seats, 1:1 HELD Seat):</div>
+        <div class="slots" id="paySlots"></div>
+      </div>
+      <div>
+        <div style="font-size:11.5px;color:#fcd34d;font-weight:700;margin-bottom:4px;">STAGE 1 · WAITING QUEUE (Redis ZSET ordered by LB NTP &mu;s, 0 Seats Held):</div>
+        <div class="slots" id="waitSlots"></div>
+      </div>
+      <div>
+        <div style="font-size:11.5px;color:#93c5fd;font-weight:700;margin-bottom:4px;">CONFIRMED TICKETS / PURGED WAITERS:</div>
+        <div class="slots" id="doneSlots"></div>
+      </div>
+      <div class="log-line" id="simLog">Ready: Click "+4 Riders Join Burst" twice to exceed the 6-seat bus capacity!</div>
+    </div>
+    <div class="grid-2">
+      <div class="card amber">
+        <span class="badge">Beginner Analogy</span>
+        <h3>Velvet Rope Outside 6 Cashiers</h3>
+        <ul>
+          <li>Only 6 shoppers stand at the 6 payment machines at once; #7+ wait in line outside.</li>
+          <li>If a card declines, the next person in line steps up in <strong>25.4 ms</strong>; when all 6 sell, the line closes cleanly!</li>
+        </ul>
+      </div>
+      <div class="card indigo">
+        <span class="badge">5 Formal Invariants</span>
+        <h3>Guaranteed by Construction</h3>
+        <ul>
+          <li><strong>I1–I2:</strong> <code>|PayQ| + |Sold| &le; S</code>; partial unique index prevents duplicate live seats.</li>
+          <li><strong>I3–I5:</strong> Zero idle seats while waiters exist; strict NTP FIFO; sell-out purges waiters to <code>SOLD_OUT</code>.</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <!-- SLIDE 3: 4-VPS ARCHITECTURE -->
+  <section class="slide" data-title="3. 4-VPS Architecture">
+    <div>
+      <span class="eyebrow">Live Cluster Deployment</span>
+      <h2>4-VPS Topology Across University Containers (stu23_sys1 – stu23_sys4)</h2>
+      <p class="sub">Deployed inside 1-vCPU, 512 MiB cgroup containers (<code>GOMEMLIMIT=220MiB</code>, <code>DB_MAX_CONNS=12</code>) with 2-second auto-healing watchdogs.</p>
+    </div>
+    <img class="fig" src="../report/figures/fig_architecture.png" alt="4-VPS Architecture" />
+    <div class="grid-3">
+      <div class="card"><span class="badge">sys1 (:3289)</span><h3>Go L7 Load Balancer</h3><ul><li>P2C + 5% &epsilon;-greedy dynamic routing</li><li>RFC 5905 Stratum-1 NTP clock sync</li><li>Unbuffered SSE (<code>FlushInterval=-1</code>)</li></ul></div>
+      <div class="card green"><span class="badge">sys2, sys3, sys4 (:3290–92)</span><h3>3x Stateless Go 1.26 APIs</h3><ul><li>JWT auth, booking FSM, SSE Pub/Sub</li><li>Redis <code>promote_lock</code> single-writer lease</li><li>Zero local state &rarr; instant failover</li></ul></div>
+      <div class="card amber"><span class="badge">sys4 Data &amp; PSP</span><h3>PostgreSQL 16 + Redis 7</h3><ul><li>PG <code>FOR UPDATE</code> + seat version CAS</li><li>Redis ZSET waiting + HASH admitted</li><li>Hosted Sandbox PSP on <code>:4292</code></li></ul></div>
+    </div>
+  </section>
+
+  <!-- SLIDE 4: INTERACTIVE NTP FAIRNESS RACE -->
+  <section class="slide" data-title="4. NTP Fairness">
+    <div>
+      <span class="eyebrow">Distributed Clock Sync · RFC 5905</span>
+      <h2>Interactive Multi-Backend Race: Why Load-Balancer NTP Stamping Matters</h2>
+      <p class="sub">Simulate two riders arriving 2 milliseconds apart at the Load Balancer when one backend is busy with DB work.</p>
+    </div>
+    <div class="sim-box">
+      <div class="btn-row">
+        <button class="act" onclick="runNtpRace()">&#9654; Simulate Concurrent Rider A &amp; Rider B Arrival</button>
+        <span style="font-size:12px;color:#cbd5e1;">Formula: &theta; = ((T2 &minus; T1) + (T3 &minus; T4)) / 2 &nbsp;|&nbsp; ZSET Score = &lfloor;t_ns / 1000&rfloor; &lt; 2<sup>53</sup> (IEEE-754 exact!)</span>
+      </div>
+      <div class="grid-2" id="ntpOutput" style="margin-top:4px;">
+        <div class="card red"><h3>Without LB NTP Stamp (Redis INCR Only)</h3><ul id="ntpBad"><li>Click simulate above to run a cross-backend race...</li></ul></div>
+        <div class="card green"><h3>With PayQueue LB Stratum-1 NTP Stamp</h3><ul id="ntpGood"><li>Click simulate above to verify fair ordering...</li></ul></div>
+      </div>
+    </div>
+    <img class="fig" style="max-height:235px;" src="assets/fig_ntp_fairness_slide.png" alt="NTP Fairness Diagram" />
+  </section>
+
+  <!-- SLIDE 5: REAL PAYMENTS (MOCK, RAZORPAY, STRIPE) -->
+  <section class="slide" data-title="5. Stripe & Payments">
+    <div>
+      <span class="eyebrow">Pluggable Payment Orchestration</span>
+      <h2>Real Payment Gateways: Sandbox PSP, Razorpay &amp; Stripe</h2>
+      <p class="sub">All three implement one 6-method <code>payment.Gateway</code> interface and converge into <code>NormalizedEvent</code>.</p>
+    </div>
+    <div class="grid-3">
+      <div class="card green"><span class="badge">Sandbox PSP (:4292)</span><h3>cmd/mockgw</h3><ul><li>Hosted UPI, Card (Luhn), Netbanking</li><li>Deterministic <code>fail@okhdfc</code>, <code>timeout</code>, and <code>/late-capture</code> triggers</li><li>HMAC-SHA256 webhook retries</li></ul></div>
+      <div class="card"><span class="badge">Razorpay</span><h3>India UPI &amp; Cards</h3><ul><li><code>POST /v1/orders</code> &amp; <code>/refund</code></li><li>Client <code>checkout.js</code> HMAC + raw-body <code>X-Razorpay-Signature</code></li><li><code>X-Razorpay-Event-Id</code> dedupe</li></ul></div>
+      <div class="card indigo"><span class="badge">Stripe</span><h3>Global Checkout</h3><ul><li><code>POST /v1/checkout/sessions</code> with hold-bound <code>Idempotency-Key</code></li><li><code>Stripe-Signature</code> (<code>t=...,v1=...</code>) &plusmn;300s replay guard</li><li>NAT-safe return verify + reconciler</li></ul></div>
+    </div>
+    <img class="fig" style="max-height:240px;" src="assets/fig_fsm_slide.png" alt="Booking FSM" />
+  </section>
+
+  <!-- SLIDE 6: EFFICIENCY & FAIRNESS -->
+  <section class="slide" data-title="6. Efficiency & Fairness">
+    <div>
+      <span class="eyebrow">Interactive Parameter Explorer + Live 48-Rider Proof</span>
+      <h2>Efficiency, Surge Invariance &amp; Dedicated Fairness Analysis</h2>
+    </div>
+    <img class="fig" style="max-height:270px;" src="../report/figures/fig_sim_efficiency.png" alt="Simulation Sweeps" />
+    <div class="sim-box">
+      <div class="btn-row">
+        <strong style="font-size:13px;color:#93c5fd;">Explore Measured Hold-TTL Sweep (S=1,000, N=50,000, p=0.80):</strong>
+        <button class="act ghost" onclick="showTtl(90)">TTL = 90s</button>
+        <button class="act ghost" onclick="showTtl(120)">TTL = 120s</button>
+        <button class="act green" onclick="showTtl(180)">TTL = 180s (Knee)</button>
+        <button class="act green" onclick="showTtl(300)">TTL = 300s (Default)</button>
+        <button class="act ghost" onclick="showTtl(600)">TTL = 600s</button>
+      </div>
+      <div class="log-line" id="ttlReadout">TTL = 300s (Optimal Window): Completion Tc = 531.8s | Promotions = 418.7 | Wasted Hold = 26,212 seat-s (Minimum!) | Wait P95 = 145.3s | Jain J = 0.2116 (Cohort-1 J = 1.0000, 0 FIFO violations)</div>
+    </div>
+    <div class="grid-2">
+      <div class="card"><span class="badge">Live 4-VPS Cluster Ramp</span><h3>406.2–439.4 RPS · 0% Errors</h3><ul><li><code>C=10</code>: 281.6 RPS, P50 = 13.9 ms | <code>C=200</code>: 406.2 RPS, 0 errors</li><li>P2C shed DB-shared <code>sys4</code> down to 14.5–21% traffic share automatically!</li></ul></div>
+      <div class="card green"><span class="badge">Live 48-Rider Flash Sale</span><h3>100% Sell-Through · 0 Violations</h3><ul><li>36/36 seats admitted, 12 queued; <strong>216 cross-node inversions fixed by NTP</strong></li><li>8 declined UPIs &rarr; 8 waiters promoted in <strong>25.4 ms</strong> &rarr; 36/36 SOLD!</li></ul></div>
+    </div>
+  </section>
+
+  <!-- SLIDE 7: FIO LAB 10 -->
+  <section class="slide" data-title="7. FIO Storage (Lab 10)">
+    <div>
+      <span class="eyebrow">CS559 Lab 10 Applied to PostgreSQL 16 &amp; Redis 7</span>
+      <h2>Storage I/O Physics on stu23_sys4 (/dev/vda4 ext4, fio-3.36, direct=1)</h2>
+    </div>
+    <img class="fig" style="max-height:265px;" src="../report/figures/fig_fio_storage.png" alt="FIO Storage Results" />
+    <div class="sim-box">
+      <div class="btn-row">
+        <strong style="font-size:13px;color:#fcd34d;">Inspect Measured FIO Queue Depth on sys4:</strong>
+        <button class="act ghost" onclick="showFio(1)">iodepth = 1</button>
+        <button class="act" onclick="showFio(8)">iodepth = 8</button>
+        <button class="act green" onclick="showFio(32)">iodepth = 32</button>
+        <button class="act red" onclick="showFio('wal')">Case E: 16K WAL fdatasync=1</button>
+      </div>
+      <div class="log-line" id="fioReadout">iodepth=32: Case A (4K RandRead) = 31,714.5 IOPS (123.9 MiB/s, P99=3.72ms) | Case B (70/30) = 11,117.3 IOPS | Case C (8K PG Heap 30/70) = 5,917.7 IOPS (P99=27.13ms) | Case D (256K SeqRead) = 1,082.9 MiB/s (P99=53.22ms)</div>
+    </div>
+    <div class="grid-2">
+      <div class="card red"><span class="badge">Why Admission Control Saves Disk</span><h3>188.5 Sync Commits/s WAL Ceiling</h3><ul><li>16 KiB <code>fdatasync=1</code> averages <strong>4.60 ms</strong> (<code>P99 = 12.12 ms</code>).</li><li>Gating 50,000 arrivals in Redis prevents un-gated SQL commit storms on <code>/dev/vda4</code>!</li></ul></div>
+      <div class="card indigo"><span class="badge">Lab 10 Methodological Caveat</span><h3>Block Approximation vs. SQL Engine</h3><ul><li><code>direct=1</code> bypasses guest page cache, but host hypervisor caches remain.</li><li><code>fio</code> models raw block I/O shapes, not SQL query plans, MVCC, or row locks.</li></ul></div>
+    </div>
+  </section>
+
+  <!-- SLIDE 8: LIVE DEMO -->
+  <section class="slide" data-title="8. Live Demo">
+    <div>
+      <span class="eyebrow">Ready for Live Evaluation</span>
+      <h2>90-Second Live Demo Walkthrough &amp; Links</h2>
+      <p class="sub">Use arrow keys (&larr; / &rarr;) or top buttons to jump to any technical slide during Q&amp;A.</p>
+    </div>
+    <table class="clean">
+      <thead><tr><th>Step</th><th>Action</th><th>What Evaluators Observe Live</th></tr></thead>
+      <tbody>
+        <tr><td><strong>1. LB &amp; NTP</strong></td><td>Open <code>http://10.1.75.51:3289/lb/status</code></td><td>Stratum-1/2 NTP sync offset, RTT, and live EWMA load scores across <code>:3290, :3291, :3292</code></td></tr>
+        <tr><td><strong>2. Rider Checkout</strong></td><td>Login <code>rider@payqueue.dev</code> / <code>Rider@12345</code></td><td>Pick seats &rarr; see authoritative <strong>LB NTP Stamp</strong> &rarr; pay UPI <code>rider@okhdfc</code> &rarr; instant PNR ticket</td></tr>
+        <tr><td><strong>3. Surge &amp; Promote</strong></td><td>Login <code>admin@payqueue.dev</code> / <code>Admin@12345</code></td><td>Demo-fill 35 riders on 30-seat bus (30 HELD, 5 WAITING) &rarr; pay <code>fail@okhdfc</code> &rarr; Waiter #1 promoted live!</td></tr>
+        <tr><td><strong>4. Repositories</strong></td><td><code>github.com/Rahulrajln1111/payqueue</code></td><td>Full Go + React source, Stripe/Razorpay/PSP adapters, 13 <code>.fio</code> jobs + JSONs, &amp; 10-page ACM Report</td></tr>
+      </tbody>
+    </table>
+    <div class="grid-2">
+      <div class="card green"><span class="badge">Cluster HTTP Performance</span><img class="fig" style="max-height:210px;" src="../report/figures/fig_live_cluster.png" alt="Live Cluster" /></div>
+      <div class="card"><span class="badge">Engineering Bugs Caught &amp; Fixed</span><h3>Battle-Tested on 4 VMs</h3><ul><li><strong>Multi-Replica Promotion Lease:</strong> Fixed sibling <code>ErrConflict</code> race via Redis <code>promote_lock</code> + idempotent <code>HoldsSeat()</code> check.</li><li><strong>Cgroup &amp; PG Pool Sizing:</strong> Fixed <code>SQLSTATE 53300</code> by tuning <code>max_connections=120</code> &amp; <code>DB_MAX_CONNS=12</code>.</li></ul></div>
+    </div>
+  </section>
+
+</main>
+
+<footer class="botbar">
+  <div>CS559 System Design · Om Anand (12341510) · Rahul Razz (12341690) · Roshan Raj (12341830)</div>
+  <div class="ctrl">
+    <span id="slideIndicator">Slide 1 / 8</span>
+    <button onclick="move(-1)">&larr; Prev</button>
+    <button onclick="move(1)">Next &rarr;</button>
+  </div>
+</footer>
+
+<script>
+  const slides = Array.from(document.querySelectorAll('.slide'));
+  const pillsBox = document.getElementById('navPills');
+  let cur = 0;
+
+  slides.forEach((s, idx) => {
+    const b = document.createElement('button');
+    b.textContent = s.dataset.title;
+    b.onclick = () => go(idx);
+    pillsBox.appendChild(b);
+  });
+
+  function go(idx) {
+    cur = (idx + slides.length) % slides.length;
+    slides.forEach((s, i) => s.classList.toggle('active', i === cur));
+    Array.from(pillsBox.children).forEach((b, i) => b.classList.toggle('active', i === cur));
+    document.getElementById('slideIndicator').textContent = `Slide ${cur + 1} / ${slides.length}`;
+  }
+  function move(d) { go(cur + d); }
+  window.addEventListener('keydown', e => {
+    if (e.key === 'ArrowRight') move(1);
+    if (e.key === 'ArrowLeft') move(-1);
+  });
+  go(0);
+
+  // Interactive Dual-Queue Mini-Simulator (S = 6 seats)
+  const CAP = 6;
+  let seq = 0, tsBase = 1796232100000;
+  let payQ = [], waitQ = [], doneList = [];
+
+  function renderSim(msg) {
+    const unsold = CAP - doneList.filter(x => x.status === 'CONFIRMED').length;
+    document.getElementById('simStats').textContent =
+      `Sold: ${CAP - unsold}/${CAP} | Held (PayQ): ${payQ.length}/${unsold} | Waiting: ${waitQ.length}`;
+    document.getElementById('paySlots').innerHTML = payQ.length
+      ? payQ.map(r => `<span class="chip held">Seat ${r.seat} · Rider #${r.id} (NTP ${r.ts}&mu;s)</span>`).join('')
+      : '<span style="color:#64748b;font-size:12px;">(Empty)</span>';
+    document.getElementById('waitSlots').innerHTML = waitQ.length
+      ? waitQ.map((r, i) => `<span class="chip wait">${i===0?'HEAD &rarr; ':''}Rider #${r.id} (NTP ${r.ts}&mu;s)</span>`).join('')
+      : '<span style="color:#64748b;font-size:12px;">(No overflow waiters)</span>';
+    document.getElementById('doneSlots').innerHTML = doneList.length
+      ? doneList.map(r => `<span class="chip ${r.status==='CONFIRMED'?'sold':'purged'}">Rider #${r.id}: ${r.status}${r.seat?' ('+r.seat+')':''}</span>`).join('')
+      : '<span style="color:#64748b;font-size:12px;">(None yet)</span>';
+    if (msg) document.getElementById('simLog').textContent = msg;
+  }
+
+  function freeSeatLabel() {
+    const used = new Set([...payQ.map(x => x.seat), ...doneList.filter(x => x.seat).map(x => x.seat)]);
+    for (const s of ['1A','1B','2A','2B','3A','3B']) if (!used.has(s)) return s;
+    return null;
+  }
+
+  function promoteIfPossible() {
+    while (waitQ.length > 0) {
+      const seat = freeSeatLabel();
+      if (!seat) break;
+      waitQ.sort((a, b) => a.ts - b.ts);
+      const next = waitQ.shift();
+      next.seat = seat;
+      payQ.push(next);
+    }
+  }
+
+  function simJoin(n) {
+    const soldCount = doneList.filter(x => x.status === 'CONFIRMED').length;
+    if (soldCount >= CAP) return renderSim('Trip is COMPLETE (Sold Out)! Click Reset Bus to run again.');
+    for (let i = 0; i < n; i++) {
+      seq++; tsBase += Math.floor(Math.random() * 9 + 2);
+      waitQ.push({ id: seq, ts: tsBase % 100000 });
+    }
+    promoteIfPossible();
+    renderSim(`+${n} riders stamped at LB ingress -> Payment Queue capped at ${payQ.length}, overflow ${waitQ.length} waiting in Redis ZSET.`);
+  }
+
+  function simPayOk() {
+    if (!payQ.length) return renderSim('No active riders in Payment Queue! Join riders first.');
+    const r = payQ.shift();
+    doneList.push({ ...r, status: 'CONFIRMED' });
+    const soldCount = doneList.filter(x => x.status === 'CONFIRMED').length;
+    if (soldCount === CAP) {
+      const purged = waitQ.length;
+      while (waitQ.length) doneList.push({ ...waitQ.shift(), seat: null, status: 'SOLD_OUT' });
+      return renderSim(`Rider #${r.id} CONFIRMED Seat ${r.seat}! All ${CAP}/${CAP} seats SOLD -> Trip COMPLETE & ${purged} waiting riders purged as SOLD_OUT!`);
+    }
+    renderSim(`Signed webhook CONFIRMED Rider #${r.id} (Seat ${r.seat}, PNR issued).`);
+  }
+
+  function simDecline() {
+    if (!payQ.length) return renderSim('No active riders in Payment Queue!');
+    const r = payQ.shift();
+    const freed = r.seat;
+    promoteIfPossible();
+    const promoted = payQ.find(x => x.seat === freed);
+    renderSim(promoted
+      ? `Rider #${r.id}'s UPI (fail@okhdfc) DECLINED -> Seat ${freed} released & HEAD waiter Rider #${promoted.id} promoted in ~25 ms!`
+      : `Rider #${r.id}'s UPI DECLINED -> Seat ${freed} returned to AVAILABLE inventory.`);
+  }
+
+  function simExpire() {
+    if (!payQ.length) return renderSim('No active seat holds to expire!');
+    const r = payQ.shift();
+    const freed = r.seat;
+    promoteIfPossible();
+    const promoted = payQ.find(x => x.seat === freed);
+    renderSim(promoted
+      ? `Hold TTL expired for Rider #${r.id} -> Seat ${freed} swept & Rider #${promoted.id} promoted automatically!`
+      : `Hold TTL expired for Rider #${r.id} -> Seat ${freed} released.`);
+  }
+
+  function simReset() {
+    seq = 0; payQ = []; waitQ = []; doneList = [];
+    renderSim('Bus reset: 6 available seats ready for flash-sale surge.');
+  }
+  simReset();
+
+  function runNtpRace() {
+    const tA = (10 + Math.random() * 5).toFixed(3);
+    const tB = (parseFloat(tA) + 0.002).toFixed(3);
+    const dbA = (6 + Math.random() * 4).toFixed(1);
+    const dbB = (0.9 + Math.random() * 0.8).toFixed(1);
+    const finishA = (parseFloat(tA) + parseFloat(dbA)).toFixed(2);
+    const finishB = (parseFloat(tB) + parseFloat(dbB)).toFixed(2);
+    document.getElementById('ntpBad').innerHTML = `
+      <li>Rider A arrives at LB at <strong>t = ${tA} ms</strong> &rarr; routed to busy <code>sys4</code> (+${dbA} ms DB) &rarr; hits Redis at <strong>${finishA} ms (Token #2)</strong></li>
+      <li>Rider B arrives LATER at <strong>t = ${tB} ms</strong> &rarr; routed to idle <code>sys2</code> (+${dbB} ms DB) &rarr; hits Redis FIRST at <strong>${finishB} ms (Token #1)</strong></li>
+      <li><strong style="color:#dc2626;">UNFAIR: Rider B jumped ahead of Rider A!</strong></li>`;
+    document.getElementById('ntpGood').innerHTML = `
+      <li>LB stamps Rider A at ingress: <code>X-LB-Timestamp-Ns</code> &rarr; ZSET score <strong>${Math.round(parseFloat(tA)*1000)} &mu;s</strong></li>
+      <li>LB stamps Rider B at ingress: <code>X-LB-Timestamp-Ns</code> &rarr; ZSET score <strong>${Math.round(parseFloat(tB)*1000)} &mu;s</strong></li>
+      <li><strong style="color:#15803d;">100% FAIR: ZRANGE 0 0 promotes Rider A (#1) before Rider B (#2)!</strong></li>`;
+  }
+
+  const ttlData = {
+    90:  "TTL = 90s (Too Short!): Completion Tc = 788.6s | Promotions = 767.3 | Wasted Hold = 48,653 seat-s | Cuts off legitimate slow payers!",
+    120: "TTL = 120s: Completion Tc = 520.2s | Promotions = 535.0 | Wasted Hold = 34,867 seat-s | Wait P95 = 170.7s | Jain J = 0.2385",
+    180: "TTL = 180s (Optimal Knee!): Completion Tc = 512.2s (Fastest!) | Promotions = 433.3 | Wasted Hold = 26,906 seat-s | Wait P95 = 152.0s",
+    300: "TTL = 300s (Default Optimal): Completion Tc = 531.8s | Promotions = 418.7 | Wasted Hold = 26,212 seat-s (Lowest!) | Wait P95 = 145.3s",
+    600: "TTL = 600s (Too Long): Completion Tc = 535.2s | Promotions = 418.3 | Wasted Hold rises to 27,289 seat-s due to abandoned carts sitting idle."
+  };
+  function showTtl(t) { document.getElementById('ttlReadout').textContent = ttlData[t]; }
+
+  const fioData = {
+    1: "iodepth=1 (Single-queue virtio-blk penalty): Case A (4K Read) = 459.7 IOPS (avg 2.11ms, P99 3.42ms) | Case B = 318.2 IOPS | Case C (8K 30/70) = 219.4 IOPS (P99 13.96ms) | Case D (256K Seq) = 84.9 MiB/s",
+    8: "iodepth=8 (Virtqueue batching kicks in): Case A = 5,146.2 IOPS (20.1 MiB/s, P99 3.52ms) | Case B = 3,377.3 IOPS | Case C = 2,053.6 IOPS (P99 23.20ms) | Case D = 437.4 MiB/s",
+    32: "iodepth=32 (69x Read IOPS!): Case A = 31,714.5 IOPS (123.9 MiB/s, P99 3.72ms) | Case B = 11,117.3 IOPS (P99 13.30ms) | Case C = 5,917.7 IOPS (P99 27.13ms) | Case D = 1,082.9 MiB/s (P99 53.22ms)",
+    wal: "Case E (16 KiB SeqWrite + fdatasync=1, iodepth=1): 188.5 sync commits/sec | BW = 2.95 MiB/s | Mean = 4.60 ms | P95 = 5.73 ms | P99 = 12.12 ms -> Proves why PayQueue gates surges in Redis!"
+  };
+  function showFio(k) { document.getElementById('fioReadout').textContent = fioData[k]; }
+</script>
+</body>
+</html>
