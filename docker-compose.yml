@@ -1,0 +1,98 @@
+name: payqueue
+
+x-app-env: &app-env
+  DATABASE_URL: postgres://busqueue:busqueue@postgres:5432/busqueue?sslmode=disable
+  REDIS_ADDR: redis:6379
+  JWT_SECRET: dev-only-secret-change-me-32-characters-long
+  PAYMENT_GATEWAY: mock
+  MOCK_GATEWAY_URL: http://gateway:8081
+  MOCK_GATEWAY_PUBLIC_URL: http://localhost:8081
+  MOCK_GATEWAY_KEY_ID: rzp_test_mock_key
+  MOCK_GATEWAY_KEY_SECRET: mock_secret_key_dev
+  MOCK_WEBHOOK_SECRET: whsec_mock_dev_secret_change_me
+  STATIC_DIR: /app/web
+  DEFAULT_HOLD_TTL_SECONDS: "300"
+  MAX_SEATS_PER_BOOKING: "4"
+
+services:
+  postgres:
+    image: postgres:18-alpine
+    environment:
+      POSTGRES_USER: busqueue
+      POSTGRES_PASSWORD: busqueue
+      POSTGRES_DB: busqueue
+    volumes:
+      - pgdata:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U busqueue -d busqueue"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+
+  redis:
+    image: redis:8-alpine
+    command: ["redis-server", "--appendonly", "yes", "--save", ""]
+    volumes:
+      - redisdata:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+
+  seed:
+    image: payqueue:local
+    build: .
+    command: ["/app/bin/seed"]
+    environment:
+      <<: *app-env
+      APP_ENV: development
+      DEV_MODE: "true"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    restart: "no"
+
+  api:
+    image: payqueue:local
+    pull_policy: never
+    environment:
+      <<: *app-env
+      APP_ENV: development
+      DEV_MODE: "true"
+    ports:
+      - "8080:8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      seed:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:8080/readyz"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  gateway:
+    image: payqueue:local
+    pull_policy: never
+    command: ["/app/bin/mockgw"]
+    environment:
+      MOCKGW_ADDR: ":8081"
+      MOCKGW_API_URL: http://api:8080
+      MOCKGW_WEBHOOK_SECRET: whsec_mock_dev_secret_change_me
+      MOCKGW_KEY_ID: rzp_test_mock_key
+      MOCKGW_KEY_SECRET: mock_secret_key_dev
+    depends_on:
+      api:
+        condition: service_healthy
+    ports:
+      - "8081:8081"
+
+volumes:
+  pgdata:
+  redisdata:

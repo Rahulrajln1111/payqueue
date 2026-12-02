@@ -1,0 +1,16 @@
+# Go test artifacts
+backend/*.test
+backend/coverage.out
+
+# Node dependencies & cache (frontend/dist and backend/bin are tracked for zero-toolchain VPS deploy)
+frontend/node_modules/
+frontend/.vite/
+
+# Local dev infra
+.dev/
+*.log
+.env
+.env.local
+
+# OS
+.DS_Store

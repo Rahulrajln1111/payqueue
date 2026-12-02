@@ -1,0 +1,7 @@
+.git
+.dev
+.env
+**/node_modules
+frontend/dist
+backend/bin
+*.log
