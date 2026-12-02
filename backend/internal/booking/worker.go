@@ -81,6 +81,12 @@ func (s *Service) promotionLoop(ctx context.Context) {
 // Every promotion is a durable seat CAS; a Redis failure after the commit cannot
 // double-allocate because PostgreSQL is authoritative.
 func (s *Service) PromoteTrip(ctx context.Context, tripID string) error {
+	release, acquired := s.q.AcquirePromoteLease(ctx, tripID, 1500*time.Millisecond)
+	if !acquired {
+		return nil
+	}
+	defer release()
+
 	trip, err := s.store.GetTrip(ctx, tripID)
 	if err != nil {
 		return err
@@ -146,7 +152,16 @@ func (s *Service) PromoteTrip(ctx context.Context, tripID string) error {
 		case errors.Is(err, store.ErrSeatLimit):
 			s.dropIneligible(ctx, tripID, b.ID, b.UserID, "seat_limit", "You already hold the maximum number of seats on this trip.")
 			continue
-		case errors.Is(err, store.ErrConflict), errors.Is(err, store.ErrNotFound):
+		case errors.Is(err, store.ErrConflict):
+			// In a multi-replica deployment, another node may have already promoted this
+			// rider between our Head() peek and lockTrip(). Never cancel an active hold.
+			if latest, getErr := s.store.GetBooking(ctx, b.ID); getErr == nil && latest.State.HoldsSeat() {
+				_, _ = s.q.RemoveWaiting(ctx, tripID, head.UserID)
+				continue
+			}
+			s.dropIneligible(ctx, tripID, b.ID, b.UserID, "ineligible", "Your queue slot is no longer valid. Please rejoin the sale.")
+			continue
+		case errors.Is(err, store.ErrNotFound):
 			s.dropIneligible(ctx, tripID, b.ID, b.UserID, "ineligible", "Your queue slot is no longer valid. Please rejoin the sale.")
 			continue
 		case err != nil:

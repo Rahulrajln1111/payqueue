@@ -67,6 +67,25 @@ func (m *Manager) Health(ctx context.Context) error {
 func waitingKey(tripID string) string  { return keyPrefix + tripID + ":waiting" }
 func admittedKey(tripID string) string { return keyPrefix + tripID + ":admitted" }
 func tokenKey(tripID string) string    { return keyPrefix + tripID + ":token" }
+func promoteLockKey(tripID string) string {
+	return keyPrefix + tripID + ":promote_lock"
+}
+
+// AcquirePromoteLease implements the HLD single-writer Admission Controller lease
+// across horizontally scaled backend replicas, avoiding redundant FOR UPDATE contention.
+func (m *Manager) AcquirePromoteLease(ctx context.Context, tripID string, ttl time.Duration) (func(), bool) {
+	ok, err := m.rdb.SetNX(ctx, promoteLockKey(tripID), "1", ttl).Result()
+	if err != nil {
+		// If Redis is transiently unreachable, fail-open: PostgreSQL FOR UPDATE remains authoritative.
+		return func() {}, true
+	}
+	if !ok {
+		return nil, false
+	}
+	return func() {
+		_ = m.rdb.Del(context.Background(), promoteLockKey(tripID)).Err()
+	}, true
+}
 
 func UserChannel(userID string) string  { return keyPrefix + "user:" + userID }
 func TripChannel(tripID string) string  { return keyPrefix + "trip:" + tripID }

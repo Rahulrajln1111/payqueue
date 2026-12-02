@@ -1,0 +1,17 @@
+[global]
+ioengine=libaio
+direct=1
+size=256m
+runtime=10
+ramp_time=2
+time_based=1
+group_reporting=1
+filename=/home/student/fio-lab/db-test.bin
+percentile_list=50:95:99
+
+[caseE_wal_seqwrite_16k_fsync]
+rw=write
+bs=16k
+iodepth=1
+fdatasync=1
+numjobs=1
