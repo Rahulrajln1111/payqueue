@@ -166,7 +166,7 @@ export interface QueueStatus {
 }
 
 export interface CheckoutConfig {
-  type: "hosted" | "razorpay";
+  type: "hosted" | "razorpay" | "stripe";
   gateway: string;
   checkout_url?: string;
   key_id?: string;

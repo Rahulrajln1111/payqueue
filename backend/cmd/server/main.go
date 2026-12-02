@@ -113,6 +113,9 @@ func buildGateway(cfg config.Config) (payment.Gateway, error) {
 	case "razorpay":
 		return payment.NewRazorpayGateway(cfg.RazorpayKeyID, cfg.RazorpayKeySecret,
 			cfg.RazorpayWebhookSecret, cfg.RazorpayAPIBase), nil
+	case "stripe":
+		return payment.NewStripeGateway(cfg.StripeSecretKey, cfg.StripePublishableKey,
+			cfg.StripeWebhookSecret, cfg.PublicBaseURL, cfg.StripeAPIBase), nil
 	case "mock":
 		if cfg.IsProduction() {
 			return nil, errors.New("the sandbox gateway must not be used in production")

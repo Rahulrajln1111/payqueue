@@ -449,14 +449,10 @@ func (s *Service) StartPayment(ctx context.Context, bookingID, userID, idempoten
 	return &CheckoutSession{Booking: b, Payment: pay, Checkout: checkout}, nil
 }
 
-// VerifyCheckoutReturn is used by the browser return path (Razorpay Checkout handler).
-// The webhook remains the authoritative convergence point; this makes the UI feel
-// instant while keeping confirmation idempotent.
+// VerifyCheckoutReturn is used by the browser return path (Razorpay Checkout handler or
+// Stripe Checkout return URL). The webhook remains the authoritative convergence point;
+// this makes the UI feel instant (and works behind private NAT) while keeping confirmation idempotent.
 func (s *Service) VerifyCheckoutReturn(ctx context.Context, bookingID, userID, orderID, paymentID, signature string) (*store.PaymentSuccessResult, error) {
-	rg, ok := s.gateway.(*payment.RazorpayGateway)
-	if !ok {
-		return nil, fmt.Errorf("%w: checkout-return verification is only used by the Razorpay adapter", store.ErrConflict)
-	}
 	if _, err := s.store.GetBookingForUser(ctx, bookingID, userID); err != nil {
 		return nil, err
 	}
@@ -464,18 +460,43 @@ func (s *Service) VerifyCheckoutReturn(ctx context.Context, bookingID, userID, o
 	if err != nil {
 		return nil, err
 	}
-	if pay.GatewayOrderID != orderID {
-		return nil, store.ErrConflict
+	switch gw := s.gateway.(type) {
+	case *payment.RazorpayGateway:
+		if pay.GatewayOrderID != orderID {
+			return nil, store.ErrConflict
+		}
+		if !payment.VerifyCheckoutSignature(pay.GatewayOrderID, paymentID, signature, gw.KeySecret) {
+			return nil, payment.ErrSignatureInvalid
+		}
+		return s.ApplyPaymentSuccess(ctx, store.PaymentSuccessInput{
+			GatewayOrderID:   orderID,
+			GatewayPaymentID: paymentID,
+			AmountPaise:      pay.AmountPaise,
+			RawEvent:         []byte(`{"source":"razorpay_checkout_handler"}`),
+		})
+	case *payment.StripeGateway:
+		if orderID != "" && pay.GatewayOrderID != orderID {
+			return nil, store.ErrConflict
+		}
+		status, pi, amount, err := gw.Status(ctx, pay.GatewayOrderID)
+		if err != nil {
+			return nil, err
+		}
+		if status != "paid" {
+			return nil, fmt.Errorf("%w: stripe session status is %s", store.ErrConflict, status)
+		}
+		if amount == 0 {
+			amount = pay.AmountPaise
+		}
+		return s.ApplyPaymentSuccess(ctx, store.PaymentSuccessInput{
+			GatewayOrderID:   pay.GatewayOrderID,
+			GatewayPaymentID: pi,
+			AmountPaise:      amount,
+			RawEvent:         []byte(`{"source":"stripe_return_verify"}`),
+		})
+	default:
+		return nil, fmt.Errorf("%w: checkout-return verification is only used by Razorpay or Stripe", store.ErrConflict)
 	}
-	if !payment.VerifyCheckoutSignature(pay.GatewayOrderID, paymentID, signature, rg.KeySecret) {
-		return nil, payment.ErrSignatureInvalid
-	}
-	return s.ApplyPaymentSuccess(ctx, store.PaymentSuccessInput{
-		GatewayOrderID:   orderID,
-		GatewayPaymentID: paymentID,
-		AmountPaise:      pay.AmountPaise,
-		RawEvent:         []byte(`{"source":"checkout_handler"}`),
-	})
 }
 
 func (s *Service) ApplyPaymentSuccess(ctx context.Context, in store.PaymentSuccessInput) (*store.PaymentSuccessResult, error) {

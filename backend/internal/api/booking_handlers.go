@@ -193,9 +193,10 @@ func (s *Server) handlePay(w http.ResponseWriter, r *http.Request) {
 }
 
 type verifyPaymentRequest struct {
-	OrderID   string `json:"razorpay_order_id"`
-	PaymentID string `json:"razorpay_payment_id"`
-	Signature string `json:"razorpay_signature"`
+	OrderID         string `json:"razorpay_order_id"`
+	PaymentID       string `json:"razorpay_payment_id"`
+	Signature       string `json:"razorpay_signature"`
+	StripeSessionID string `json:"stripe_session_id"`
 }
 
 func (s *Server) handleVerifyPayment(w http.ResponseWriter, r *http.Request) {
@@ -205,8 +206,12 @@ func (s *Server) handleVerifyPayment(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, http.StatusBadRequest, "INVALID_BODY", err.Error())
 		return
 	}
+	orderID := req.OrderID
+	if orderID == "" {
+		orderID = req.StripeSessionID
+	}
 	_, err := s.svc.VerifyCheckoutReturn(r.Context(), r.PathValue("id"), user.ID,
-		req.OrderID, req.PaymentID, req.Signature)
+		orderID, req.PaymentID, req.Signature)
 	switch {
 	case errors.Is(err, payment.ErrSignatureInvalid):
 		writeError(w, r, http.StatusBadRequest, "SIGNATURE_INVALID",

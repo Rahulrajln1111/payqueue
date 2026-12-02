@@ -211,6 +211,7 @@ export function CheckoutModal({ bookingId, idempotencyKey, holdExpiresAt, onClos
   }, [session, bookingId, settle, onClose]);
 
   const hosted = session?.checkout.type === "hosted";
+  const isStripe = session?.checkout.type === "stripe";
   const expired = remaining <= 0;
 
   return (
@@ -273,6 +274,22 @@ export function CheckoutModal({ bookingId, idempotencyKey, holdExpiresAt, onClos
               src={session.checkout.checkout_url}
               allow="payment"
             />
+          ) : session && isStripe ? (
+            <div className="checkout-provider">
+              <span className="spinner large" />
+              <h3>Continue on Stripe Checkout</h3>
+              <p>
+                Complete payment securely on Stripe. Your booking confirms automatically via signed webhook or
+                on return.
+              </p>
+              <a
+                href={session.checkout.checkout_url ?? "#"}
+                className="btn btn-primary"
+                rel="noopener noreferrer"
+              >
+                Pay with Stripe
+              </a>
+            </div>
           ) : session ? (
             <div className="checkout-provider">
               <span className="spinner large" />

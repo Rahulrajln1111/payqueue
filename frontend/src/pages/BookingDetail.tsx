@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Link, useParams } from "react-router-dom";
+import { Link, useParams, useSearchParams } from "react-router-dom";
 import { ArrowLeftIcon, ArrowRightIcon, ClockIcon, PrintIcon, ShieldIcon, TicketIcon } from "../components/Icons";
 import { api, ApiError } from "../lib/api";
 import { useAuth } from "../lib/auth";
@@ -15,6 +15,8 @@ import type { BookingView } from "../lib/types";
 
 export function BookingPage() {
   const { bookingId } = useParams<{ bookingId: string }>();
+  const [searchParams] = useSearchParams();
+  const stripeSessionId = searchParams.get("stripe_session_id") ?? "";
   const id = bookingId ?? "";
   const { user, ready, openAuth } = useAuth();
   const [view, setView] = useState<BookingView | null>(null);
@@ -25,8 +27,10 @@ export function BookingPage() {
     if (!ready || !user || !id) return;
     let alive = true;
     setLoading(true);
-    api
-      .getBooking(id)
+    const load = stripeSessionId
+      ? api.verifyPayment(id, { stripe_session_id: stripeSessionId }).catch(() => api.getBooking(id))
+      : api.getBooking(id);
+    load
       .then((res) => {
         if (alive) setView(res);
       })
@@ -39,7 +43,7 @@ export function BookingPage() {
     return () => {
       alive = false;
     };
-  }, [ready, user, id]);
+  }, [ready, user, id, stripeSessionId]);
 
   if (ready && !user) {
     return (

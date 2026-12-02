@@ -152,7 +152,12 @@ export const api = {
     }),
   verifyPayment: (
     bookingId: string,
-    body: { razorpay_order_id: string; razorpay_payment_id: string; razorpay_signature: string },
+    body: {
+      razorpay_order_id?: string;
+      razorpay_payment_id?: string;
+      razorpay_signature?: string;
+      stripe_session_id?: string;
+    },
   ) => request<BookingView>("POST", `/api/v1/bookings/${encodeURIComponent(bookingId)}/verify-payment`, body),
 
   notifications: () =>

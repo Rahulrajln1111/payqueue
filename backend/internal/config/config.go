@@ -22,7 +22,7 @@ type Config struct {
 	JWTTTL                time.Duration
 	HoldTTL               time.Duration
 	MaxSeatsPerUser       int
-	PaymentGateway        string // "mock" or "razorpay"
+	PaymentGateway        string // "mock", "razorpay", or "stripe"
 	PublicBaseURL         string
 	AllowedOrigins        []string
 	MockGatewayURL        string
@@ -34,6 +34,10 @@ type Config struct {
 	RazorpayKeySecret     string
 	RazorpayWebhookSecret string
 	RazorpayAPIBase       string
+	StripeSecretKey       string
+	StripePublishableKey  string
+	StripeWebhookSecret   string
+	StripeAPIBase         string
 	StaticDir             string
 	DevMode               bool
 	TrustProxyHeaders     bool
@@ -66,6 +70,10 @@ func Load() (Config, error) {
 		RazorpayKeySecret:     env("RAZORPAY_KEY_SECRET", ""),
 		RazorpayWebhookSecret: env("RAZORPAY_WEBHOOK_SECRET", ""),
 		RazorpayAPIBase:       strings.TrimRight(env("RAZORPAY_API_BASE", "https://api.razorpay.com"), "/"),
+		StripeSecretKey:       env("STRIPE_SECRET_KEY", ""),
+		StripePublishableKey:  env("STRIPE_PUBLISHABLE_KEY", ""),
+		StripeWebhookSecret:   env("STRIPE_WEBHOOK_SECRET", ""),
+		StripeAPIBase:         strings.TrimRight(env("STRIPE_API_BASE", "https://api.stripe.com"), "/"),
 		StaticDir:             env("STATIC_DIR", "../frontend/dist"),
 		DevMode:               envBool("DEV_MODE", true),
 		TrustProxyHeaders:     envBool("TRUST_PROXY_HEADERS", false),
@@ -101,8 +109,15 @@ func (c Config) Validate() error {
 		if len(c.RazorpayWebhookSecret) < 16 {
 			errs = append(errs, errors.New("PAYMENT_GATEWAY=razorpay requires RAZORPAY_WEBHOOK_SECRET"))
 		}
+	case "stripe":
+		if c.StripeSecretKey == "" {
+			errs = append(errs, errors.New("PAYMENT_GATEWAY=stripe requires STRIPE_SECRET_KEY"))
+		}
+		if len(c.StripeWebhookSecret) < 16 {
+			errs = append(errs, errors.New("PAYMENT_GATEWAY=stripe requires STRIPE_WEBHOOK_SECRET"))
+		}
 	default:
-		errs = append(errs, fmt.Errorf("unsupported PAYMENT_GATEWAY %q (want mock or razorpay)", c.PaymentGateway))
+		errs = append(errs, fmt.Errorf("unsupported PAYMENT_GATEWAY %q (want mock, razorpay, or stripe)", c.PaymentGateway))
 	}
 	if c.Env == "production" && c.DevMode {
 		errs = append(errs, errors.New("DEV_MODE must be false in production"))

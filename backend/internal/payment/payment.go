@@ -34,6 +34,7 @@ type Order struct {
 	AmountPaise int64
 	Currency    string
 	Status      string
+	CheckoutURL string
 }
 
 type RefundResult struct {
