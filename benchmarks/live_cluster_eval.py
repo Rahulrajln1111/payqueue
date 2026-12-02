@@ -174,8 +174,12 @@ def benchmark_live_flash_sale_fairness_and_payment():
         riders = list(ex.map(join_rider, riders))
     burst_ms = (time.perf_counter() - t_burst) * 1000.0
 
-    # Wait ~1.8s for initial promotion wave to fill exactly `capacity` slots
-    time.sleep(1.8)
+    # Poll up to 6s for initial promotion wave to fill all `capacity` seats
+    for _ in range(24):
+        _, _, td, _ = http_json("GET", f"{LB_URL}/api/v1/trips/{trip_id}")
+        if td["trip"]["held_seats"] >= capacity:
+            break
+        time.sleep(0.25)
 
     def fetch_queue_me(r):
         hdr = {"Authorization": f"Bearer {r['token']}"}

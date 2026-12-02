@@ -1,0 +1,293 @@
+\documentclass[manuscript,screen,review]{acmart}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{array}
+\usepackage{ragged2e}
+\usepackage{float}
+
+% Custom column types (unchanged from official template)
+\newcolumntype{L}{>{\RaggedRight\arraybackslash}X}
+\newcolumntype{C}{>{\Centering\arraybackslash}X}
+
+\AtBeginDocument{%
+  \providecommand\BibTeX{{Bib\TeX}}}
+
+\begin{document}
+
+%% =================== TITLE & AUTHOR BLOCK =========================
+\title{PayQueue: A Distributed Two-Stage Payment-Queue Booking System with NTP-Synchronized Fair Admission}
+\subtitle{CS559 System Design -- Final Implementation, Storage I/O, Efficiency, and Fairness Report (Sub-theme 2)}
+
+\author{Om Anand (12341510)}
+\affiliation{%
+  \institution{Indian Institute of Technology Bhilai}
+  \city{Bhilai}
+  \country{India}}
+\email{omanand@iitbhilai.ac.in}
+
+\author{Rahul Razz (12341690)}
+\affiliation{%
+  \institution{Indian Institute of Technology Bhilai}
+  \city{Bhilai}
+  \country{India}}
+\email{rahulrajln1111@gmail.com}
+
+\author{Roshan Raj (12341830)}
+\affiliation{%
+  \institution{Indian Institute of Technology Bhilai}
+  \city{Bhilai}
+  \country{India}}
+\email{roshanraj@iitbhilai.ac.in}
+
+\renewcommand{\shortauthors}{Anand, Razz, and Raj}
+
+%% =================== ABSTRACT ======================================
+\begin{abstract}
+Flash-sale ticketing systems face extreme demand surges ($N \gg S$) where naive architectures either oversell seats under concurrent race conditions, strand inventory in abandoned carts, or overwhelm external payment service providers (PSPs) with unbounded simultaneous checkouts. We present \textbf{PayQueue}, a distributed full-stack bus-booking platform implementing the \emph{Two-Stage Payment Queue} model across a four-node virtual private server (VPS) cluster. PayQueue separates demand intake (an unbounded FIFO Waiting Queue in Redis backed durably by PostgreSQL) from payment execution (a capacity-gated Payment Queue strictly bounded by unsold seats $S - \text{sold}(t)$). To guarantee cross-replica arrival fairness, our custom Go Layer-7 Load Balancer incorporates an RFC~5905 SNTPv4 client synchronized to Stratum-1/2 clocks and stamps every incoming request with a monotonic nanosecond arrival header (\texttt{X-LB-Timestamp-Ns}) while routing traffic via Power-of-Two-Choices (P2C) dynamic scheduling. Payment orchestration supports a bundled sandbox PSP alongside production \textbf{Razorpay} and \textbf{Stripe} adapters with raw-body HMAC webhook verification, background reconciliation, and automatic late-capture refunds. Across discrete-event simulations up to $N=100{,}000$ riders, live 4-VPS benchmarks (406.2 RPS at $C=200$ with 0\% errors, 100\% sell-through, 0 duplicate allocations, and 216 cross-backend token inversions corrected by NTP), and controlled CS559 Lab~10 \texttt{fio} storage benchmarks (31.7k IOPS 4~KiB random read, 4.60~ms WAL \texttt{fdatasync}), PayQueue proves strict safety, fairness, and bounded checkout load.
+\end{abstract}
+
+\keywords{Flash-Sale Ticketing, Dual Payment Queue, NTP Clock Synchronization, Power-of-Two-Choices Load Balancing, PostgreSQL Compare-and-Set, Stripe \& Razorpay Webhooks, FIO Storage Benchmarking}
+
+\maketitle
+
+%% =====================================================================
+\section{Introduction}\label{sec:intro}
+High-demand ticketing events---such as IRCTC Tatkal rail releases, concert sales, and festival bus departures---experience instantaneous traffic spikes orders of magnitude larger than physical seat inventory ($N \gg S$). Letting all arriving users initiate payment sessions simultaneously causes cascading failures: database lock convoying, PSP rate-limiting, hold expiries during slow bank redirects, and double-charged or oversold seats. \textbf{PayQueue} resolves this mismatch by enforcing structural admission control between arrival and checkout, deployed across four Linux VPS nodes (\texttt{stu23\_sys1}--\texttt{stu23\_sys4}). Section~\ref{sec:requirements} formalizes requirements, Section~\ref{sec:architecture} presents the 4-VPS architecture, Section~\ref{sec:methodology} details our NTP fair-ordering, payment convergence, and \texttt{fio} methodology, Section~\ref{sec:implementation} covers implementation, Section~\ref{sec:csd-themes} maps CS559 themes, Section~\ref{sec:results} presents dedicated efficiency, fairness, cluster, and \texttt{fio} evaluations, and Sections~\ref{sec:discussion}--\ref{sec:ai-usage} discuss limitations and AI usage.
+
+\subsection{Motivation}
+Existing approaches exhibit three critical flaws: (1) optimistic cart-hold systems without waiting-room gating expose the PSP and database to $O(N)$ concurrent writes; (2) horizontally scaled API tiers that assign queue positions only after database validation allow faster backend replicas to overtake earlier arrivals on slower replicas, violating FIFO fairness; and (3) asynchronous payment webhooks can arrive \emph{after} a seat hold expires, risking either double allocation or unrefunded captures. PayQueue addresses all three via capacity-bounded admission ($\le S - \text{sold}(t)$), edge NTP ingress timestamping, and idempotent state convergence with automated late-capture refunds.
+
+\subsection{Scope of the Project}
+PayQueue delivers: (i) a custom Go L7 Load Balancer with P2C scheduling, SSE streaming pass-through, active \texttt{/readyz} health probes, and RFC~5905 NTP timestamping; (ii) three stateless Go~1.26 backend replicas sharing PostgreSQL~16.15 and Redis~7.0.15; (iii) multi-seat selection (1--4 seats) with best-available fallback, live SSE position/ETA updates, printable PNR tickets, and an Admin operations console; and (iv) pluggable payment gateways (\texttt{mock} sandbox PSP, \textbf{Razorpay}, and \textbf{Stripe} Checkout). Out of scope are post-sale passenger-initiated cancellations, multi-region database sharding, and external SMS/email delivery (notifications are persisted in-app via a transactional outbox).
+
+%% =====================================================================
+\section{Problem Statement and Requirements}\label{sec:requirements}
+Given $S$ seats on a scheduled trip and $N \gg S$ concurrent riders, the system must admit at most $S - \text{sold}(t)$ riders into active checkout holds at any instant $t$, place overflow riders into a strict FIFO Waiting Queue ordered by edge arrival time, promote the head waiter within $\le 1$~s whenever a hold fails or expires, and terminate cleanly with 100\% sell-through and zero duplicate seat allocations. Table~\ref{tab:requirements} maps functional requirements to implementation modules.
+
+\begin{table}[htbp]
+  \caption{Functional requirements and their implementation}
+  \label{tab:requirements}
+  \small
+  \begin{tabularx}{\columnwidth}{@{}p{0.37\columnwidth}L@{}}
+    \toprule
+    \textbf{Requirement} & \textbf{Implementation / Evidence} \\
+    \midrule
+    Edge arrival timestamping \& fair FIFO queue & \texttt{internal/ntp/clock.go} (LB) + \texttt{queue.FairScore} (\texttt{queue.go}), \texttt{0003\_lb\_ntp\_timestamp.sql} \\
+    Bounded Payment Queue ($\le S - \text{sold}(t)$) & \texttt{store.PromoteBooking} (\texttt{SELECT ... FOR UPDATE} + seat CAS) \& \texttt{booking/worker.go} \\
+    Multi-seat holds (1--4) \& best-available fallback & \texttt{PromoteBooking} honours preferred \texttt{seat\_ids}, substitutes free seats to prevent idle inventory \\
+    Real-time position, ETA, and seat-map updates & SSE \texttt{GET /api/v1/trips/\{id\}/stream} backed by Redis Pub/Sub (\texttt{useTripStream.ts}) \\
+    Pluggable PSPs (Sandbox, Razorpay, Stripe) & \texttt{payment.Gateway} interface in \texttt{payment.go}, \texttt{razorpay.go}, \texttt{stripe.go}, \texttt{cmd/mockgw} \\
+    Idempotent webhooks, reconciler \& late refunds & \texttt{webhook\_handlers.go} (HMAC + dedupe), \texttt{reconcileLoop}, durable \texttt{refunds} worker \\
+    Sell-out waiting-queue purge \& PNR e-ticket & \texttt{PurgeWaitingQueue} marks waiters \texttt{SOLD\_OUT}; deterministic HMAC PNR in \texttt{booking\_handlers.go} \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+\subsection{Non-Functional Requirements}
+\textbf{Consistency:} Linearizable per-seat allocation ($0$ duplicate live seat assignments) enforced by PostgreSQL partial unique index \texttt{booking\_seats(seat\_id) WHERE released\_at IS NULL}. \textbf{Fairness:} Zero arrival-order inversions across multi-node backends via Stratum-1/2 NTP ingress timestamps ($\ge 1~\mu\text{s}$ monotonic spacing). \textbf{Performance \& Liveness:} Sub-50~ms median read latency at moderate load, failure-to-promotion latency $\le 1$~s ($0.7$~s sweep + instant trigger), and strict hold TTL ($300$~s default) preventing indefinite seat blocking. \textbf{Resource Governance:} Every VPS container operates within a strict 1-vCPU, 512~MiB cgroup ceiling (\texttt{GOMEMLIMIT=220MiB}, \texttt{DB\_MAX\_CONNS=12}). \textbf{Security:} Bcrypt (cost 12), HS256 JWTs, per-IP token-bucket rate limiting, raw-body constant-time HMAC webhook verification, and replay-window enforcement ($\pm 300$~s on Stripe signatures).
+
+%% =====================================================================
+\section{System Architecture and High-Level Design}\label{sec:architecture}
+Figure~\ref{fig:architecture} illustrates the deployed 4-VPS topology across university containers (\texttt{10.1.75.51}, SSH \texttt{:2289}--\texttt{:2292}, internal bridge \texttt{172.17.0.90}--\texttt{.93}). Node \texttt{sys1} (\texttt{:3289}) runs the Layer-7 Load Balancer and NTP clock daemon; \texttt{sys2} (\texttt{:3290}), \texttt{sys3} (\texttt{:3291}), and \texttt{sys4} (\texttt{:3292}) run identical stateless PayQueue API + worker binaries; \texttt{sys4} additionally hosts shared PostgreSQL~16.15 (\texttt{:5432}), Redis~7.0.15 (\texttt{:6379}), and the hosted Sandbox PSP (\texttt{:4292}). Per-node watchdog daemons (\texttt{watchdog.sh}) revive any terminated process within $2$~s.
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=\linewidth]{figures/fig_architecture.png}
+  \caption{Deployed 4-VPS system architecture showing the NTP-synchronized L7 Load Balancer (\texttt{sys1}), three stateless Go booking replicas (\texttt{sys2}--\texttt{sys4}), and the PostgreSQL/Redis/PSP persistence and payment tier.}
+  \label{fig:architecture}
+  \Description{Three-tier architecture diagram across stu23_sys1 to stu23_sys4 showing Clients connecting to the Go L7 Load Balancer with RFC 5905 SNTPv4 sync, routing to three Go 1.26 backend replicas, backed by PostgreSQL 16.15, Redis 7.0.15 AOF, and Sandbox/Razorpay/Stripe gateways.}
+\end{figure}
+
+\subsection{Technology Stack}
+\textbf{Load Balancer:} Go~1.22+ (\texttt{net/http}, \texttt{httputil.ReverseProxy} with \texttt{FlushInterval=-1} for unbuffered SSE, custom RFC~5905 UDP client). \textbf{Backend:} Go~1.26, \texttt{pgx/v5} connection pooling, \texttt{go-redis/v9}, \texttt{golang-jwt/v5}, \texttt{x/crypto/bcrypt}. Go was chosen over Node/Python for low-tail-latency concurrency and deterministic memory footprints inside 512~MiB cgroups. \textbf{Data Tier:} PostgreSQL~16.15 (ACID transactions, row-level \texttt{FOR UPDATE} locking, partial unique indexes) as authoritative source of truth; Redis~7.0.15 (\texttt{appendonly yes}) for $O(\log N)$ sorted-set queue ranking and Pub/Sub SSE fan-out. \textbf{Frontend:} React~19, TypeScript~5.9, Vite~8 SPA served directly by the Go binary. \textbf{Payments \& Storage Tooling:} Bundled Go Sandbox PSP, Razorpay Orders/Webhooks REST API, Stripe Checkout Sessions/Webhooks REST API, and Linux \texttt{fio-3.36} (\texttt{libaio}, \texttt{O\_DIRECT}).
+
+%% =====================================================================
+\section{Methodology}\label{sec:methodology}
+
+\subsection{Data Collection, Simulation Inputs, and Storage Workload Modeling}
+Three complementary datasets drive our evaluation: (1) seeded transit inventory comprising operators, sleeper/seater bus layouts, and 57 trips (1,920 physical seat rows including 30- to 36-seat flash sales); (2) synthetic stochastic flash-sale workloads generated by our discrete-event simulator (\texttt{cmd/simulate}, modeling $N \in [2\text{k}, 100\text{k}]$, log-normal payment duration $\ln T_{\text{pay}} \sim \mathcal{N}(\ln m, \sigma^2)$ with $m \in [30,150]$~s, $\sigma=0.5$, success rate $p \in [0.50,0.95]$, abandonment $0.10$, and $\text{TTL} \in [90,600]$~s); and (3) controlled block-I/O traces on \texttt{sys4} (\texttt{/dev/vda4}, ext4) following CS559 Lab~10~\cite{axboe2024fio}. Because \texttt{fio} generates synthetic block operations rather than SQL queries, we map PostgreSQL~16's 8~KiB page architecture and WAL commit path~\cite{postgresql16} onto five controlled \texttt{direct=1}, \texttt{ioengine=libaio} profiles over a pre-allocated 256~MiB file (Cases A--D across \texttt{iodepth} $\in \{1,8,32\}$, plus Case~E 16~KiB sequential write with \texttt{fdatasync=1}).
+
+\subsection{Algorithms: NTP Fair Stamping, P2C Scheduling, and Dual-Queue Admission}
+\textbf{1. RFC~5905 NTP Edge Timestamping.} Because unprivileged containers lack \texttt{CAP\_SYS\_TIME} to discipline the host kernel clock, our Load Balancer maintains an in-process clock offset $\theta$ and round-trip delay $\delta$ against upstream NTP servers (\texttt{time.google.com}, \texttt{pool.ntp.org})~\cite{mills2010ntp}:
+\begin{equation}
+  \theta = \frac{(T_2 - T_1) + (T_3 - T_4)}{2}, \qquad \delta = (T_4 - T_1) - (T_3 - T_2),
+\end{equation}
+selecting the peer with minimum $\delta$ every $30$~s. On each HTTP ingress, the LB strips any client-supplied \texttt{X-LB-*} headers and issues $t_{\text{ns}} = \max(\text{now}_{\text{ns}} + \theta,\; t_{\text{prev}} + 1000)$ via an atomic CAS loop. Enforcing $\ge 1~\mu\text{s}$ separation guarantees collision-free microsecond scores $\lfloor t_{\text{ns}}/1000 \rfloor \approx 1.796 \times 10^{15} < 2^{53}$, which are represented \emph{exact to the integer} inside Redis's IEEE-754 \texttt{float64} \texttt{ZSET} score without precision loss.
+
+\textbf{2. Power-of-Two-Choices (P2C) Dynamic Load Balancing.} Rather than blind Round-Robin, the LB excludes long-lived SSE/WebSocket streams from in-flight counters and samples two healthy backends~\cite{mitzenmacher2001power} (with 5\% $\epsilon$-greedy exploration to recover stale nodes), routing to the lower composite load score $L_i = 2 \cdot \text{InFlight}_i + \lfloor \text{EWMA\_ms}_i / 200 \rfloor$.
+
+\textbf{3. Dual-Queue Admission \& State Machine.} Each booking follows the persisted FSM $\texttt{QUEUED} \to \texttt{WAITING} \to \texttt{SEAT\_HELD} \to \texttt{PAYMENT\_PENDING} \to \{\texttt{CONFIRMED}, \texttt{FAILED}, \texttt{EXPIRED}, \texttt{SOLD\_OUT}, \texttt{CANCELLED}\}$. Across the 3 replicas, \texttt{PromoteTrip} acquires a short Redis single-writer lease (\texttt{SET NX PX 1500}) and executes a PostgreSQL transaction that locks the \texttt{trips} row \texttt{FOR UPDATE}, verifies $\text{held}+\text{sold} < S$, locks available \texttt{seats} rows, CAS-updates chosen seats to \texttt{HELD} with $\text{expires\_at} = \text{now}() + \text{TTL}$, inserts live \texttt{booking\_seats}, and atomically moves the user from \texttt{pq:\{trip\}:waiting} (\texttt{ZREM}) to \texttt{pq:\{trip\}:admitted} (\texttt{HSET}).
+
+\subsection{Integration, Multi-Gateway Convergence, and Validation}
+Payment creation binds one unique \texttt{Idempotency-Key} per hold (\texttt{payment\_tx\_booking\_idx}). All three gateways---Sandbox PSP, Razorpay, and Stripe~\cite{stripe2024webhooks}---converge into \texttt{NormalizedEvent}. Webhooks verify raw-body HMAC signatures (\texttt{X-Payqueue-Signature}, \texttt{X-Razorpay-Signature}, or Stripe's \texttt{t=...,v1=...} with $\pm 300$~s replay guard), deduplicate via \texttt{webhook\_events(event\_id)}, and atomically transition seats to \texttt{SOLD} (on capture) or \texttt{AVAILABLE} + immediate promotion trigger (on decline). If capture arrives \emph{after} \texttt{expiryLoop} released an expired hold, \texttt{ApplyPaymentSuccess} preserves seat integrity, records the late capture, and enqueues an automatic PSP refund in \texttt{refunds}. If Redis flushes, \texttt{ensureQueue} rebuilds \texttt{ZSET} order from PostgreSQL \texttt{ORDER BY lb\_timestamp\_ns ASC}.
+
+%% =====================================================================
+\section{Implementation}\label{sec:implementation}
+
+\subsection{Backend, Load Balancer, and API Design}
+The codebase is cleanly partitioned into \texttt{internal/api}, \texttt{booking}, \texttt{queue}, \texttt{payment}, \texttt{store}, \texttt{auth}, and \texttt{metrics} (plus \texttt{internal/ntp}, \texttt{scheduler}, \texttt{health}, and \texttt{proxy} in the load balancer). Table~\ref{tab:interfaces} summarizes key HTTP endpoints. Errors return a uniform JSON envelope with request IDs; idempotent routes (\texttt{/queue/join}, \texttt{/pay}) support safe LB body-replay failover on connection resets.
+
+\begin{table}[htbp]
+  \caption{Core Load Balancer and PayQueue service interfaces}
+  \label{tab:interfaces}
+  \small
+  \begin{tabularx}{\columnwidth}{@{}p{0.41\columnwidth}L@{}}
+    \toprule
+    \textbf{Method / Interface} & \textbf{Purpose and Behavior} \\
+    \midrule
+    \texttt{GET /lb/ntp}, \texttt{/lb/status}, \texttt{/lb/metrics} & LB Stratum/offset/RTT telemetry, per-backend EWMA latency, active load scores \\
+    \texttt{POST /api/v1/auth/register}, \texttt{/login} & Bcrypt registration, login rate-limiting, HS256 JWT issuance \\
+    \texttt{GET /api/v1/trips}, \texttt{/trips/\{id\}} & Route/date inventory search, live seat map, active payment gateway metadata \\
+    \texttt{POST /api/v1/trips/\{id\}/queue/join} & Records \texttt{X-LB-Timestamp-Ns} in Postgres \& enqueues in Redis \texttt{ZSET} by NTP $\mu$s \\
+    \texttt{GET /api/v1/trips/\{id\}/queue/me}, \texttt{/stream} & Live rank (\texttt{ZRANK}+1), turnover-based ETA, SSE push via Redis Pub/Sub \\
+    \texttt{POST /api/v1/bookings/\{id\}/pay}, \texttt{/verify-payment} & Idempotent PSP order/session creation \& Razorpay/Stripe browser-return verification \\
+    \texttt{POST /api/v1/webhooks/payments/\{gateway\}} & Raw-body HMAC verification, event-ID dedupe, atomic confirm/release/late-refund \\
+    \texttt{POST /api/v1/admin/trips/\{id\}/open}, \texttt{/demo-fill} & Idempotent sale opening, synthetic surge injection, live operational telemetry \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+\subsection{Frontend and Visualization}
+The React~19 SPA provides route search, interactive upper/lower-deck seat maps, live SSE queue position cards displaying the rider's authoritative \emph{LB NTP timestamp}, hold countdown progress bars, an embedded modal/redirect checkout supporting Sandbox iframe, Razorpay \texttt{checkout.js}, and Stripe Hosted Checkout, printable e-tickets with deterministic PNRs, and a live Admin dashboard.
+
+\subsection{Database and Storage}
+PostgreSQL~16.15 manages 12 normalized tables applied via embedded versioned SQL migrations (\texttt{0001\_init.sql}--\texttt{0003\_lb\_ntp\_timestamp.sql}), guarded by partial unique indexes on active user-trip bookings, live seats, one-order-per-booking, and one-refund-per-booking. Background workers (\texttt{promotionLoop}, \texttt{expiryLoop}, \texttt{refundLoop}, \texttt{reconcileLoop}, and \texttt{outboxLoop} with \texttt{FOR UPDATE SKIP LOCKED}) keep state convergent across crashes.
+
+%% =====================================================================
+\section{CSD Themes and Topics Applied in the Project}\label{sec:csd-themes}
+Table~\ref{tab:csd-themes} maps the CS559 System Design themes implemented in PayQueue to concrete modules and design rationales.
+
+\begin{table*}[t]
+  \caption{Mapping of CS559 System Design themes and topics to PayQueue components}
+  \label{tab:csd-themes}
+  \footnotesize
+  \setlength{\tabcolsep}{4.5pt}
+  \renewcommand{\arraystretch}{1.18}
+  \begin{tabularx}{\textwidth}{@{}p{0.18\textwidth}p{0.27\textwidth}X@{}}
+    \toprule
+    \textbf{Theme / Topic} & \textbf{Where Used in the Project} & \textbf{Justification / Design Rationale} \\
+    \midrule
+    API Design \& Streaming & REST \texttt{/api/v1/*} + SSE \texttt{/stream} (\texttt{server.go}) & Method-scoped REST with JSON error envelopes; SSE chosen over WebSockets for unidirectional queue push through L7 proxies without upgrade overhead \\
+    Load Balancing \& NTP Sync & Go L7 LB (\texttt{sys1}), P2C scheduler, \texttt{internal/ntp/clock.go} & P2C + $\epsilon$-greedy sheds load from CPU-shared \texttt{sys4}; RFC~5905 NTP edge stamping eliminates cross-replica race inversions \\
+    Caching \& Hot Coordination & Redis \texttt{ZSET} (\texttt{waiting}), \texttt{HASH} (\texttt{admitted}), Pub/Sub & Gives $O(\log N)$ queue rank (\texttt{ZRANK}) and sub-ms Pub/Sub fan-out while keeping PostgreSQL authoritative via \texttt{ensureQueue} rebuild \\
+    Database Indexing \& Locking & Partial unique indexes + \texttt{SELECT ... FOR UPDATE} (\texttt{0001}--\texttt{0003.sql}) & Partial indexes cover only non-terminal holds/seats, keeping index scans compact and making double-allocation structurally impossible \\
+    Concurrency \& Leases & Redis \texttt{promote\_lock} + \texttt{SKIP LOCKED} outbox + CAS versions & Single-writer lease prevents 3 replicas from contending on trip locks; idempotent conflict checks prevent sibling promotion races \\
+    Microservices vs. Modular Monolith & Stateless Go API/worker replicas + standalone LB \& Sandbox PSP & Modular binary per replica avoids distributed transaction sagas while scaling horizontally across \texttt{sys2}--\texttt{sys4} \\
+    Design Patterns & Strategy/Adapter (\texttt{payment.Gateway}), Outbox, Circuit Breaker & Decouples booking state machine from Mock/Razorpay/Stripe wire protocols; transactional outbox guarantees event publication \\
+    Auth \& Security & JWT HS256, bcrypt, per-IP token bucket, HMAC webhooks & Protects checkout/admin routes, strips spoofed \texttt{X-LB-*} client headers, and blocks webhook forgery/replays \\
+    Error Handling \& Resilience & LB passive breaker + body-replay retry, PSP \texttt{reconcileLoop}, watchdogs & Dead backends trip instantly; dropped webhooks converge via status polling; late captures auto-refund; watchdogs heal crashes in $2$~s \\
+    Storage I/O Engineering (\texttt{fio}) & \texttt{benchmarks/fio/*.fio} on \texttt{sys4} (\texttt{/dev/vda4}) & Quantifies 4K/8K random OLTP IOPS vs. 16K \texttt{fdatasync} WAL commit latency to size \texttt{pgx} pools and justify admission gating \\
+    \bottomrule
+  \end{tabularx}
+\end{table*}
+
+\textbf{Most Significant Engineering Decisions.} \emph{(1) Edge NTP Stamping + Multi-Replica Admission Leases:} During initial 3-node testing without a promotion lease, concurrent \texttt{PromoteTrip} loops on sibling replicas peeked the same head waiter, causing the losing replica's \texttt{ErrConflict} branch to cancel an already-promoted hold; adding \texttt{AcquirePromoteLease} plus idempotent \texttt{HoldsSeat()} verification eliminated this race completely while NTP edge timestamps eliminated cross-backend arrival inversions. \emph{(2) PostgreSQL Authority over Redis:} Rather than trusting Redis alone, seat allocation commits inside PostgreSQL before Redis \texttt{Admit} runs, ensuring zero lost tickets or double sales even under total cache loss. \emph{(3) Pluggable Payment Convergence:} Supporting Stripe alongside Razorpay and Sandbox PSP required zero changes to the booking FSM because all three normalize into \texttt{NormalizedEvent} and share the same late-capture refund and reconciliation pipelines.
+
+%% =====================================================================
+\section{Results and Evaluation}\label{sec:results}
+
+\subsection{Efficiency, Surge Invariance, and Fairness Analysis}
+We first evaluate algorithmic efficiency and fairness across four parameter sweeps ($3$ trials/point) using our discrete-event simulator (\texttt{cmd/simulate}, Figure~\ref{fig:sim} and Table~\ref{tab:sim}).
+\textbf{Surge Invariance \& Checkout Bounding:} Across $N/S \in \{2\times, 10\times, 50\times, 100\times\}$ ($S=1{,}000$, $N$ up to $100{,}000$), completion time remains strictly constant at $T_c = 531.77$~s, peak concurrent checkouts never exceed $1{,}000$ ($=S$), sell-through is $100.0\%$, and both duplicate allocations and oversubscription events are \textbf{0}. Unlike un-gated carts where PSP load scales as $O(N)$, PayQueue bounds checkout load strictly by $S - \text{sold}(t)$.
+\textbf{Hold-TTL Efficiency Knee:} Sweeping $\text{TTL} \in \{90, 120, 180, 300, 600\}$~s (median payment $60$~s, $p=0.80$) reveals a sharp U-shaped trade-off (Figure~\ref{fig:sim}b): an overly tight $90$~s TTL prematurely expires legitimate log-normal payers, inflating promotions to $767.3$, wasted hold time to $48.7\times 10^3$ seat-s, and $T_c$ to $788.6$~s. The optimal knee lies at $180\text{--}300$~s ($T_c = 512.2\text{--}531.8$~s, minimum wasted hold $26.2\times 10^3$ seat-s), whereas $600$~s delays recovery from abandoned sessions.
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=\linewidth]{figures/fig_sim_efficiency.png}
+  \caption{Discrete-event evaluation ($S=1{,}000$, 3 trials/point): (a) demand-surge invariance from $N=2\text{k}$ to $100\text{k}$; (b) Hold-TTL efficiency trade-off identifying the optimal $180\text{--}300$~s operating window.}
+  \label{fig:sim}
+  \Description{Two-panel plot: left bar chart shows constant completion time (531.8s), wait P95 (145.3s), and peak checkouts (1000) across 2x to 100x surge ratios; right dual-axis line chart shows completion time and wasted hold seconds minimized at 180-300s TTL.}
+\end{figure}
+
+\begin{table}[htbp]
+  \caption{Representative simulation sweeps ($S=1{,}000$, $N=50{,}000$, 3-trial means; duplicates $=0$, oversubscription $=0$ in all runs)}
+  \label{tab:sim}
+  \small
+  \begin{tabularx}{\columnwidth}{@{}lrrrrrrr@{}}
+    \toprule
+    \textbf{Configuration} & \textbf{Sold} & \textbf{$T_c$ (s)} & \textbf{Promos} & \textbf{Peak Ck.} & \textbf{Wasted (ks)} & \textbf{Wait $P_{95}$ (s)} & \textbf{Jain $J$} \\
+    \midrule
+    $p=0.50$, TTL$=300$~s & 1,000 & 897.1 & 1,205.0 & 1,000 & 79.0 & 307.8 & 0.3327 \\
+    $p=0.65$, TTL$=300$~s & 1,000 & 655.8 & 756.0 & 1,000 & 49.4 & 217.1 & 0.2793 \\
+    $p=0.80$, TTL$=300$~s (Baseline) & 1,000 & 531.8 & 418.7 & 1,000 & 26.2 & 145.3 & 0.2116 \\
+    $p=0.95$, TTL$=300$~s & 1,000 & 419.5 & 178.3 & 1,000 & 10.3 & 73.7 & 0.1182 \\
+    $p=0.80$, TTL$=90$~s (Too short) & 1,000 & 788.6 & 767.3 & 1,000 & 48.7 & 211.9 & 0.2827 \\
+    $p=0.80$, TTL$=180$~s (Knee) & 1,000 & 512.2 & 433.3 & 1,000 & 26.9 & 152.0 & 0.2097 \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+\textbf{Dedicated Fairness Analysis (Order Fairness vs. Bimodal Wait Jain's Index):} Fairness must be evaluated along two orthogonal dimensions. First, \emph{strict FIFO arrival fairness} requires zero priority inversions ($\text{ts}(u) < \text{ts}(v) \implies u$ admitted before $v$). In our live 48-rider concurrent flash sale across 3 backends (\S\ref{sec:performance}), backend validation jitter caused \textbf{216 pairwise Redis \texttt{INCR} token inversions} relative to true LB arrival order; because PayQueue scores \texttt{waiting} by \texttt{X-LB-Timestamp-Ns} (Stratum-1 synced to \texttt{time.google.com}, offset $-8.52$~ms), \textbf{all 216 inversions were corrected, achieving 0 order violations}. Second, Jain's index~\cite{jain1984quantitative} $J = (\sum (w_i+1))^2 / (M \sum (w_i+1)^2)$ over admitted wait times is $0.2116$ at $p=0.80$ (and $0.1182$ at $p=0.95$) because the Two-Stage Payment Queue is \emph{intentionally bimodal}: the first $S$ riders experience $w_i = 0$~s ($J_{\text{cohort1}} = 1.0000$), whereas the $419$ promoted waiters wait for Round-1 failures ($P_{95}=145.3$~s). Compared with Leaky-Bucket pacing (which forces artificial delays on early arrivals to raise $J$), Sub-theme~2 maximizes seat utilization (zero idle seats) while preserving 100\% strict arrival-order fairness.
+
+\subsection{Performance on the Live 4-VPS Cluster}\label{sec:performance}
+During initial multi-client load testing on the 4-VPS cluster, concurrency $C \ge 50$ surfaced \texttt{SQLSTATE 53300} connection exhaustion due to an inherited \texttt{max\_connections=40} cap on \texttt{sys4}. Tuning PostgreSQL \texttt{max\_connections=120} and bounding each Go replica to \texttt{DB\_MAX\_CONNS=12} ($3 \times 12 = 36 \ll 120$) eliminated all errors. Figure~\ref{fig:cluster} presents the post-tuning HTTP ramp (400 requests/stage through \texttt{http://10.1.75.51:3289}): throughput scales from $281.6$~RPS ($P_{50}=13.9$~ms, $P_{95}=88.2$~ms at $C=10$) to \textbf{406.2~RPS} at $C=200$ (up to $439.4$~RPS peak across runs) with \textbf{0.0\% error rate}. Crucially, Figure~\ref{fig:cluster}b proves the effectiveness of our P2C scheduler: at $C=50\text{--}100$, P2C automatically routed $79\text{--}85\%$ of traffic to dedicated API nodes \texttt{sys2}/\texttt{sys3} and only $14.5\text{--}21.0\%$ to \texttt{sys4} (whose single vCPU simultaneously serves PostgreSQL, Redis, and \texttt{mockgw}), preventing tail-latency amplification.
+
+In the live end-to-end 48-rider flash sale on a 36-seat trip (\texttt{339fd8d2}), all 48 concurrent joins completed in $1.29$~s ($P_{50}=496$~ms), admitting exactly $36/36$ riders and queuing $12$. Eight admitted riders executed declined UPI checkouts (\texttt{fail@okhdfc}); all $8$ seats were released via signed webhooks and promoted the top $8$ NTP-ordered waiters in $25.4$~ms average post-release poll latency. All $28 + 8 = 36$ riders then completed captured checkouts ($1.10$~s mean end-to-end order+webhook confirmation), transitioning the trip to \texttt{COMPLETE} with \textbf{36/36 unique seats sold, 0 duplicates, and all 4 remaining waiters purged as \texttt{SOLD\_OUT}}.
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=\linewidth]{figures/fig_live_cluster.png}
+  \caption{Live 4-VPS cluster evaluation via \texttt{10.1.75.51:3289}: (a) throughput and HTTP latency percentiles across $C \in \{10,50,100,200\}$ (0\% errors); (b) dynamic P2C traffic shedding away from DB-colocated \texttt{sys4}.}
+  \label{fig:cluster}
+  \Description{Left plot shows RPS reaching 406.2 req/s at C=200 with P50/P95/P99 latency curves; right grouped bar chart shows sys2 and sys3 handling 155-175 requests while DB-shared sys4 receives 58-111 requests compared to 133 under blind round-robin.}
+\end{figure}
+
+\subsection{Storage I/O Analysis with FIO (CS559 Lab 10 Methodology)}\label{sec:fio}
+To ground database capacity planning in measured storage physics, we executed all four CS559 Lab~10 \texttt{fio-3.36} profiles plus a synchronous WAL profile on \texttt{stu23\_sys4} (\texttt{/dev/vda4} ext4, \texttt{ioengine=libaio}, \texttt{direct=1}, 256~MiB target, $10$~s steady-state after $2$~s ramp; Table~\ref{tab:fio} and Figure~\ref{fig:fio}).
+
+\begin{table}[htbp]
+  \caption{Measured \texttt{fio-3.36} (\texttt{libaio}, \texttt{direct=1}) results on \texttt{stu23\_sys4} (\texttt{/dev/vda4} ext4) mapped to PayQueue DB workloads}
+  \label{tab:fio}
+  \footnotesize
+  \setlength{\tabcolsep}{4pt}
+  \begin{tabularx}{\columnwidth}{@{}Lrrrrrr@{}}
+    \toprule
+    \textbf{Workload \& Depth (\texttt{iodepth})} & \textbf{IOPS} & \textbf{BW (MiB/s)} & \textbf{Avg (ms)} & \textbf{$P_{50}$ (ms)} & \textbf{$P_{95}$ (ms)} & \textbf{$P_{99}$ (ms)} \\
+    \midrule
+    A: 4K RandRead $d=1 / 8 / 32$ (Index probe) & 460 / 5,146 / \textbf{31,715} & 1.8 / 20.1 / 123.9 & 2.11 / 1.53 / 1.02 & 2.09 / 1.48 / 0.96 & 2.41 / 2.21 / 1.63 & 3.42 / 3.52 / 3.72 \\
+    B: 4K RandRW 70/30 $d=1 / 8 / 32$ (OLTP) & 318 / 3,377 / 11,117 & 1.2 / 13.2 / 43.4 & 2.05 / 1.34 / 1.72 & 2.06 / 1.19 / 1.40 & 2.38 / 2.18 / 3.85 & 2.93 / 4.75 / 13.30 \\
+    C: 8K RandRW 30/70 $d=1 / 8 / 32$ (PG 8K CAS) & 219 / 2,054 / 5,918 & 1.7 / 16.1 / 46.3 & 5.24 / 4.81 / 6.77 & 5.21 / 4.55 / 5.73 & 6.19 / 7.37 / 13.57 & 13.96 / 23.20 / 27.13 \\
+    D: 256K SeqRead $d=1 / 8 / 32$ (Scan/Backup) & 340 / 1,749 / 4,329 & 84.9 / 437.4 / \textbf{1,082.9} & 2.84 / 4.51 / 7.33 & 2.61 / 3.98 / 5.54 & 3.98 / 8.45 / 16.58 & 9.76 / 18.48 / \textbf{53.22} \\
+    E: 16K SeqWrite \texttt{fdatasync=1} $d=1$ (WAL/AOF) & \textbf{188.5} & 2.95 & 4.60 & 4.49 & 5.73 & 12.12 \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=\linewidth]{figures/fig_fio_storage.png}
+  \caption{CS559 Lab~10 \texttt{fio} characterization of \texttt{stu23\_sys4}: (a) log-scale IOPS across Cases A--D and \texttt{iodepth} $\in \{1,8,32\}$; (b) $P_{99}$ completion tail latency vs. the 16~KiB WAL \texttt{fdatasync} commit bound.}
+  \label{fig:fio}
+  \Description{Left grouped bar chart on log scale shows Case A scaling from 460 to 31,715 IOPS at iodepth=32; right bar chart shows P99 tail latency peaking at 53.2ms for Case D d=32 and 27.1ms for Case C d=32, overlaid with horizontal lines for WAL fdatasync Avg (4.6ms) and P99 (12.1ms).}
+\end{figure}
+
+\textbf{Key Storage Findings \& Application to PayQueue:}
+(1)~\emph{Random vs. Sequential:} At $d=32$, 4~KiB random read achieves $7.3\times$ higher IOPS than 256~KiB sequential read ($31{,}715$ vs. $4{,}329$), whereas 256~KiB sequential read achieves $8.7\times$ higher bandwidth ($1{,}082.9$ vs. $123.9$~MiB/s), directly validating $\text{BW} = \text{IOPS} \times \text{BS}$.
+(2)~\emph{Queue-Depth Scaling \& Virtualization:} At $d=1$, every random operation suffers a $\sim 2.1$~ms hypervisor \texttt{virtio-blk} round-trip penalty ($460$~IOPS). Raising \texttt{iodepth} to $8$ and $32$ amortizes \texttt{virtqueue} exits across the host NVMe array, yielding a $69\times$ IOPS gain on pure reads, whereas write-heavy mixes begin saturating device queues between $d=8$ and $d=32$.
+(3)~\emph{Read/Write Ratio \& Tail Latency:} Shifting from 100\% reads (Case~A) to 70\% reads (Case~B) and 30\% reads on 8~KiB PostgreSQL pages (Case~C) drops $d=32$ IOPS from $31.7\text{k} \to 11.1\text{k} \to 5.9\text{k}$ while inflating $P_{99}$ from $3.72\text{~ms} \to 13.30\text{~ms} \to 27.13\text{~ms}$ due to journaling and host SSD write amplification. Case~D at $d=32$ exhibits the highest overall $P_{99}$ ($53.22$~ms) because $32 \times 256\text{~KiB} = 8$~MiB of simultaneous in-flight transfers queue behind host block-bandwidth throttling.
+(4)~\emph{Why Admission Control Protects Storage (Case~E):} Single-threaded 16~KiB \texttt{fdatasync=1} commits cap at \textbf{188.5~commits/s} ($4.60$~ms mean, $12.12$~ms $P_{99}$). Without PayQueue's Waiting Queue absorbing surges in Redis and bounding concurrent PostgreSQL seat-hold transactions to $\le S$, thousands of simultaneous checkout commits would queue behind WAL \texttt{fdatasync} barriers. Finally, while \texttt{direct=1} bypasses container page cache, host hypervisor caches remain active, and \texttt{fio} models raw block shapes rather than PostgreSQL MVCC tuple visibility, shared-buffer hits, or row-level locks.
+
+%% =====================================================================
+\section{Discussion and Limitations}\label{sec:discussion}
+\textbf{What Worked Well:} Combining edge Stratum-1 NTP stamping on the Load Balancer with Redis \texttt{ZSET} microsecond scores and PostgreSQL \texttt{FOR UPDATE} seat CAS eliminated both arrival-order inversions and overselling across 3 distributed replicas. Dynamic P2C scheduling automatically compensated for asymmetric CPU load on DB-shared \texttt{sys4}, and the \texttt{payment.Gateway} abstraction allowed adding production Stripe support alongside Razorpay and Sandbox PSP without touching core queue logic.
+\textbf{Limitations \& Future Work:} (1)~PostgreSQL and Redis currently run as single instances on \texttt{sys4}; adding Patroni/streaming replication and Redis Sentinel would eliminate the data-tier SPOF. (2)~The Load Balancer on \texttt{sys1} is a single ingress; VRRP/keepalived active-passive failover with shared NTP sync would harden edge availability. (3)~Because \texttt{10.1.75.51} sits on a private campus NAT, external Stripe cloud webhooks require either a tunnel (\texttt{stripe listen}) or our implemented \texttt{/verify-payment} return-path + outbound \texttt{reconcileLoop} polling.
+
+%% =====================================================================
+\section{AI Tool Usage Declaration}\label{sec:ai-usage}
+An AI coding assistant (Google Antigravity) was used to assist with implementing the RFC~5905 SNTPv4 clock module in the Go Load Balancer, adding the Stripe Checkout adapter and multi-replica promotion lease, automating SSH deployment and \texttt{fio}/HTTP benchmark scripts across the 4 VPS nodes, generating Matplotlib plots, and drafting/formatting this LaTeX report. All code changes, SQL migrations, \texttt{fio} job configurations, concurrency fixes, and experimental measurements were executed against the live VPS cluster, verified via automated tests (\texttt{go test -race}), and reviewed by the authors.
+
+\bibliographystyle{ACM-Reference-Format}
+\bibliography{references}
+
+%% =====================================================================
+\appendix
+\section{Source Code, Repositories, FIO Artifacts, and Reproducibility}\label{sec:appendix}
+\begin{itemize}
+  \item \textbf{PayQueue Repository:} \url{https://github.com/Rahulrajln1111/payqueue} --- contains \texttt{backend/} (Go~1.26 API, Admission Controller, Mock/Razorpay/Stripe gateways, simulator, SQL migrations), \texttt{frontend/} (React~19 + TypeScript SPA), \texttt{benchmarks/} (\texttt{run\_sim\_sweeps.py}, \texttt{live\_cluster\_eval.py}, \texttt{generate\_figures.py}, and \texttt{fio/jobs/*.fio} + raw \texttt{fio/results/*.json}), and \texttt{report/} (\texttt{report.tex} and compiled PDF).
+  \item \textbf{NTP Load Balancer Repository:} \url{https://github.com/Rahulrajln1111/load-balancer} --- contains \texttt{cmd/lb}, \texttt{internal/ntp/\allowbreak clock.go} (RFC~5905 client), \texttt{internal/scheduler/performance.go} (P2C), \texttt{internal/health}, and \texttt{internal/proxy}.
+  \item \textbf{Live 4-VPS Endpoints (Campus Network):} App/LB: \url{http://10.1.75.51:3289} (\texttt{/lb/ntp}, \texttt{/lb/status}); Backends: \texttt{:3290}, \texttt{:3291}, \texttt{:3292}; Sandbox PSP: \url{http://10.1.75.51:4292}. Demo logins: \texttt{rider@payqueue.dev} / \texttt{Rider@12345} and \texttt{admin@payqueue.dev} / \texttt{Admin@12345}.
+  \item \textbf{Reproducing Benchmarks:} Run \texttt{make test \&\& make sim} locally, \texttt{python3 benchmarks/run\_sim\_sweeps.py} for parameter sweeps, \texttt{fio benchmarks/fio/jobs/<case>.fio -\/-output-format=json} for Lab~10 storage profiles, and \texttt{LB\_URL=http://10.1.75.51:3289 python3 benchmarks/live\_cluster\_eval.py} for live cluster verification.
+\end{itemize}
+
+\end{document}
+\endinput
