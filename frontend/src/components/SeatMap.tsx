@@ -5,6 +5,8 @@ import { money } from "../lib/format";
 interface Props {
   seats: Seat[];
   selected: string[];
+  ownedIds?: string[];
+  requestedIds?: string[];
   onToggle: (seat: Seat) => void;
   maxSelectable: number;
   disabled?: boolean;
@@ -15,7 +17,18 @@ const deckNames: Record<string, string> = {
   UPPER: "Upper deck",
 };
 
-export function SeatMap({ seats, selected, onToggle, maxSelectable, disabled }: Props) {
+export function SeatMap({
+  seats,
+  selected,
+  ownedIds = [],
+  requestedIds = [],
+  onToggle,
+  maxSelectable,
+  disabled,
+}: Props) {
+  const ownedSet = useMemo(() => new Set(ownedIds), [ownedIds]);
+  const requestedSet = useMemo(() => new Set(requestedIds), [requestedIds]);
+
   const decks = useMemo(() => {
     const grouped = new Map<string, Map<number, Seat[]>>();
     for (const seat of seats) {
@@ -64,6 +77,8 @@ export function SeatMap({ seats, selected, onToggle, maxSelectable, disabled }: 
                 <span className="row-number">{row}</span>
                 {rowSeats.map((seat) => {
                   const isSelected = selected.includes(seat.id);
+                  const isOwned = ownedSet.has(seat.id);
+                  const isRequested = !isSelected && !isOwned && requestedSet.has(seat.id);
                   const isSold = seat.status === "SOLD";
                   const isHeld = seat.status === "HELD";
                   const limitReached = !isSelected && selected.length >= maxSelectable;
@@ -72,7 +87,9 @@ export function SeatMap({ seats, selected, onToggle, maxSelectable, disabled }: 
                     "seat",
                     seat.seat_type === "SLEEPER" ? "seat-sleeper" : "seat-seater",
                     isSelected ? "is-selected" : "",
-                    isSold ? "is-sold" : "",
+                    isOwned ? "is-owned" : "",
+                    isRequested ? "is-requested" : "",
+                    isSold && !isOwned ? "is-sold" : "",
                     isHeld ? "is-held" : "",
                     isDisabled && !isSold && !isHeld ? "is-disabled" : "",
                   ]
@@ -88,12 +105,22 @@ export function SeatMap({ seats, selected, onToggle, maxSelectable, disabled }: 
                         disabled={isDisabled}
                         aria-pressed={isSelected}
                         aria-label={`Seat ${seat.label}, ${money(seat.fare_paise)}, ${
-                          isSold ? "sold" : isHeld ? "on hold" : isSelected ? "selected" : "available"
+                          isOwned
+                            ? "booked by you"
+                            : isSold
+                              ? "sold"
+                              : isHeld
+                                ? "on hold"
+                                : isSelected
+                                  ? "selected"
+                                  : "available"
                         }`}
-                        title={`${seat.label} · ${money(seat.fare_paise)}`}
+                        title={`${seat.label} · ${seat.seat_type === "SLEEPER" ? "Sleeper" : "Seater"} · ${money(seat.fare_paise)}${
+                          isOwned ? " (Booked by you)" : ""
+                        }`}
                       >
                         <span className="seat-label">{seat.label}</span>
-                        <span className="seat-price">{money(seat.fare_paise)}</span>
+                        <span className="seat-price">{isOwned ? "Yours" : money(seat.fare_paise)}</span>
                       </button>
                     </span>
                   );
@@ -110,6 +137,11 @@ export function SeatMap({ seats, selected, onToggle, maxSelectable, disabled }: 
         <span>
           <i className="legend-dot selected" /> Selected
         </span>
+        {ownedIds.length > 0 ? (
+          <span>
+            <i className="legend-dot owned" /> Booked by you
+          </span>
+        ) : null}
         <span>
           <i className="legend-dot held" /> On hold
         </span>

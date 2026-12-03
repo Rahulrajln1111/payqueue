@@ -57,7 +57,7 @@ func Load() (Config, error) {
 		JWTSecret:             env("JWT_SECRET", ""),
 		JWTTTL:                time.Duration(envInt("JWT_TTL_HOURS", 24)) * time.Hour,
 		HoldTTL:               time.Duration(envInt("DEFAULT_HOLD_TTL_SECONDS", 300)) * time.Second,
-		MaxSeatsPerUser:       envInt("MAX_SEATS_PER_BOOKING", 4),
+		MaxSeatsPerUser:       envInt("MAX_SEATS_PER_BOOKING", 6),
 		PaymentGateway:        strings.ToLower(env("PAYMENT_GATEWAY", "mock")),
 		PublicBaseURL:         strings.TrimRight(env("PUBLIC_BASE_URL", "http://localhost:8080"), "/"),
 		AllowedOrigins:        splitCSV(env("ALLOWED_ORIGINS", "http://localhost:5173,http://localhost:8080")),
@@ -91,8 +91,8 @@ func (c Config) Validate() error {
 	if c.Env == "production" && isDevSecret(c.JWTSecret) {
 		errs = append(errs, errors.New("JWT_SECRET uses a development placeholder; set a real secret in production"))
 	}
-	if c.MaxSeatsPerUser < 1 || c.MaxSeatsPerUser > 6 {
-		errs = append(errs, errors.New("MAX_SEATS_PER_BOOKING must be between 1 and 6"))
+	if c.MaxSeatsPerUser < 1 || c.MaxSeatsPerUser > 12 {
+		errs = append(errs, errors.New("MAX_SEATS_PER_BOOKING must be between 1 and 12"))
 	}
 	switch c.PaymentGateway {
 	case "mock":

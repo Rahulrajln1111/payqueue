@@ -3125,3 +3125,480 @@ img {
     max-width: 100%;
   }
 }
+
+
+/* ---------- Real-life booking upgrades (6-seat, passengers, cancel/refund) -- */
+
+.seat.is-owned {
+  background: rgba(16, 185, 129, 0.24);
+  border-color: #34d399;
+  color: #ecfdf5;
+  cursor: default;
+}
+
+.seat.is-owned .seat-price {
+  opacity: 0.92;
+  color: #6ee7b7;
+}
+
+.seat.is-requested {
+  border-color: #38bdf8;
+  box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.28);
+}
+
+.legend-dot.owned {
+  background: #10b981;
+  box-shadow: 0 0 0 2px rgba(16, 185, 129, 0.3);
+}
+
+.confirmed-summary-box {
+  background: var(--green-soft);
+  border: 1px solid rgba(4, 120, 87, 0.25);
+  border-radius: 12px;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.confirmed-summary-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.state-icon.sm {
+  width: 30px;
+  height: 30px;
+  border-radius: 9px;
+}
+
+.confirmed-ticket-mini {
+  background: rgba(255, 255, 255, 0.85);
+  border: 1px solid rgba(4, 120, 87, 0.16);
+  border-radius: 10px;
+  padding: 9px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.confirmed-ticket-links {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.terminal-banner {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  background: var(--amber-soft);
+  border: 1px solid rgba(180, 83, 9, 0.24);
+  color: #78350f;
+  border-radius: 11px;
+  padding: 10px 12px;
+  font-size: 12.5px;
+}
+
+.terminal-banner svg {
+  flex: none;
+  margin-top: 2px;
+}
+
+.stops-grid {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 8px;
+}
+
+.compact-field {
+  gap: 4px;
+  font-size: 11.5px;
+}
+
+.compact-field select {
+  padding: 8px 10px;
+  font-size: 12.5px;
+  border-radius: 9px;
+}
+
+.passenger-box {
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 11px;
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.passenger-row {
+  display: grid;
+  grid-template-columns: 38px minmax(0, 1fr) 54px 70px;
+  gap: 6px;
+  align-items: center;
+}
+
+.passenger-seat-tag {
+  background: var(--teal-soft);
+  color: var(--teal-dark);
+  border-radius: 6px;
+  font-size: 11px;
+  font-weight: 700;
+  text-align: center;
+  padding: 6px 4px;
+  font-family: var(--mono);
+}
+
+.passenger-row input,
+.passenger-row select {
+  width: 100%;
+  border: 1px solid var(--line-strong);
+  background: var(--surface);
+  border-radius: 8px;
+  padding: 6px 8px;
+  font: inherit;
+  font-size: 12px;
+  color: var(--ink);
+}
+
+.btn-danger {
+  background: var(--red);
+  color: #fff;
+  box-shadow: 0 10px 24px -14px rgba(185, 28, 28, 0.85);
+}
+
+.btn-danger:hover {
+  background: #991b1b;
+}
+
+.btn-danger-outline {
+  background: var(--surface);
+  border-color: rgba(185, 28, 28, 0.35);
+  color: var(--red);
+}
+
+.btn-danger-outline:hover {
+  background: var(--red-soft);
+  border-color: var(--red);
+}
+
+.text-danger {
+  color: var(--red);
+  font-weight: 600;
+}
+
+.text-success {
+  color: var(--green);
+}
+
+.stop-sub {
+  font-size: 11.5px;
+  color: var(--ink-2);
+  font-weight: 500;
+  margin-top: 2px;
+}
+
+.manifest-section {
+  padding: 6px 24px 18px;
+  border-top: 1px dashed var(--line);
+}
+
+.manifest-table {
+  width: 100%;
+  border-collapse: collapse;
+  margin-top: 8px;
+  font-size: 12.5px;
+}
+
+.manifest-table th {
+  text-align: left;
+  font-size: 10.5px;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--muted);
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--line);
+}
+
+.manifest-table td {
+  padding: 8px;
+  border-bottom: 1px solid var(--line);
+}
+
+.manifest-table tr:last-child td {
+  border-bottom: 0;
+}
+
+.manifest-table tr.is-cancelled-row td {
+  opacity: 0.6;
+  text-decoration: line-through;
+}
+
+.manifest-table tr.is-cancelled-row td:last-child {
+  text-decoration: none;
+  opacity: 1;
+}
+
+.eticket-refunds {
+  padding: 0 24px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.refund-note.compact {
+  margin: 0;
+  padding: 10px 12px;
+}
+
+.status-actions {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-top: 14px;
+}
+
+/* Cancel booking modal */
+.cancel-modal {
+  width: min(520px, calc(100vw - 28px));
+  max-height: 90dvh;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border-radius: 18px;
+  box-shadow: var(--shadow-lg);
+}
+
+.cancel-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 18px 20px 14px;
+  border-bottom: 1px solid var(--line);
+}
+
+.cancel-body {
+  padding: 16px 20px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.cancel-foot {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  padding: 14px 20px;
+  border-top: 1px solid var(--line);
+  background: var(--surface-2);
+  flex-wrap: wrap;
+}
+
+.cancel-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 13px;
+}
+
+.cancel-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.cancel-seat-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(130px, 1fr));
+  gap: 8px;
+}
+
+.cancel-seat-option {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border: 1px solid var(--line-strong);
+  border-radius: 10px;
+  padding: 8px 10px;
+  cursor: pointer;
+  background: var(--surface);
+}
+
+.cancel-seat-option.is-checked {
+  border-color: var(--red);
+  background: rgba(254, 226, 226, 0.35);
+}
+
+.cancel-seat-option div {
+  display: flex;
+  flex-direction: column;
+  line-height: 1.25;
+}
+
+.slab-list {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  overflow: hidden;
+  font-size: 12px;
+}
+
+.slab-list li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 11px;
+  border-bottom: 1px solid var(--line);
+  color: var(--muted);
+}
+
+.slab-list li:last-child {
+  border-bottom: 0;
+}
+
+.slab-list li.is-active {
+  background: var(--teal-soft);
+  color: var(--teal-dark);
+  font-weight: 600;
+}
+
+.slab-list li span {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.refund-summary-box {
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 10px 14px;
+}
+
+.refund-summary-box .fare-line:first-child {
+  border-top: 0;
+}
+
+.refund-summary-box .fare-line.total {
+  border-top: 1px solid var(--line-strong);
+  font-size: 14px;
+}
+
+/* Bookings tabs & Trips toolbar */
+.filter-tabs {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 16px;
+}
+
+.filter-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--muted);
+  border-radius: 999px;
+  padding: 7px 14px;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.filter-tab span {
+  background: #eef1ed;
+  color: var(--ink-2);
+  border-radius: 999px;
+  padding: 1px 7px;
+  font-size: 11px;
+}
+
+.filter-tab.is-active {
+  background: var(--teal);
+  border-color: var(--teal);
+  color: #fff;
+}
+
+.filter-tab.is-active span {
+  background: rgba(255, 255, 255, 0.22);
+  color: #fff;
+}
+
+.pnr-pill {
+  font-family: var(--mono);
+  font-size: 11px;
+  background: var(--teal-soft);
+  color: var(--teal-dark);
+  border-radius: 6px;
+  padding: 2px 6px;
+  margin-left: 4px;
+}
+
+.refund-tag {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--green);
+}
+
+.trips-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 14px;
+  margin-bottom: 16px;
+  flex-wrap: wrap;
+}
+
+.date-pills,
+.coach-pills,
+.toolbar-right {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.pill-btn {
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+  color: var(--ink-2);
+  border-radius: 999px;
+  padding: 6px 12px;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.pill-btn.sm {
+  padding: 5px 10px;
+  font-size: 11.5px;
+}
+
+.pill-btn.is-active {
+  background: var(--teal);
+  border-color: var(--teal);
+  color: #fff;
+}
+
+.sort-select {
+  border: 1px solid var(--line-strong);
+  background: var(--surface);
+  border-radius: 9px;
+  padding: 6px 10px;
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink);
+}

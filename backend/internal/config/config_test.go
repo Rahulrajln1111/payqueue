@@ -36,8 +36,9 @@ func TestConfigValidateProductionPosture(t *testing.T) {
 		}},
 		{"missing_razorpay_keys", func(c *Config) { c.RazorpayKeySecret = "" }},
 		{"short_razorpay_webhook", func(c *Config) { c.RazorpayWebhookSecret = "short" }},
-		{"excessive_max_seats", func(c *Config) { c.MaxSeatsPerUser = 10 }},
-		{"unknown_gateway", func(c *Config) { c.PaymentGateway = "stripe" }},
+		{"missing_stripe_keys", func(c *Config) { c.PaymentGateway = "stripe" }},
+		{"excessive_max_seats", func(c *Config) { c.MaxSeatsPerUser = 15 }},
+		{"unknown_gateway", func(c *Config) { c.PaymentGateway = "paypal" }},
 	}
 
 	for _, tc := range cases {

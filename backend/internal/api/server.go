@@ -75,6 +75,8 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("POST /api/v1/bookings/{id}/pay", s.requireAuth(s.handlePay))
 	mux.Handle("POST /api/v1/bookings/{id}/verify-payment", s.requireAuth(s.handleVerifyPayment))
 	mux.Handle("GET /api/v1/bookings/{id}/ticket", s.requireAuth(s.handleTicket))
+	mux.Handle("GET /api/v1/bookings/{id}/cancel-preview", s.requireAuth(s.handleCancelPreview))
+	mux.Handle("POST /api/v1/bookings/{id}/cancel", s.requireAuth(s.handleCancelBooking))
 
 	mux.Handle("GET /api/v1/notifications", s.requireAuth(s.handleNotifications))
 	mux.Handle("POST /api/v1/notifications/read", s.requireAuth(s.handleNotificationsRead))

@@ -36,32 +36,50 @@ var (
 type JoinRequest struct {
 	SeatCount        int
 	SeatIDs          []string
+	BoardingPoint    string
+	DroppingPoint    string
+	Passengers       []domain.Passenger
 	LBTimestampNs    int64
 	RequestTimestamp time.Time
 }
 
+type ConfirmedSummary struct {
+	BookingID     string              `json:"booking_id"`
+	AmountPaise   int64               `json:"amount_paise"`
+	SeatCount     int                 `json:"seat_count"`
+	Seats         []domain.BookedSeat `json:"seats"`
+	BoardingPoint string              `json:"boarding_point,omitempty"`
+	DroppingPoint string              `json:"dropping_point,omitempty"`
+	ConfirmedAt   *time.Time          `json:"confirmed_at,omitempty"`
+}
+
 type QueueStatus struct {
-	TripID           string              `json:"trip_id"`
-	BookingID        string              `json:"booking_id,omitempty"`
-	State            domain.BookingState `json:"state"`
-	Position         int64               `json:"position"`
-	WaitingAhead     int64               `json:"waiting_ahead"`
-	WaitingTotal     int64               `json:"waiting_total"`
-	AdmittedSlots    int64               `json:"admitted_slots"`
-	ETASeconds       int64               `json:"eta_seconds"`
-	QueueToken       int64               `json:"queue_token"`
-	LBTimestampNs    int64               `json:"lb_timestamp_ns,omitempty"`
-	RequestTimestamp *time.Time          `json:"request_timestamp,omitempty"`
-	SeatCount        int                 `json:"seat_count"`
-	Seats          []domain.BookedSeat `json:"seats,omitempty"`
-	HoldExpiresAt  *time.Time          `json:"hold_expires_at,omitempty"`
-	IdempotencyKey string              `json:"idempotency_key,omitempty"`
-	AmountPaise    int64               `json:"amount_paise"`
-	SeatCapacity   int                 `json:"seat_capacity"`
-	SeatSold       int                 `json:"seat_sold"`
-	SeatHeld       int                 `json:"seat_held"`
-	SeatAvailable  int                 `json:"seat_available"`
-	Trip           *domain.Trip        `json:"trip,omitempty"`
+	TripID             string              `json:"trip_id"`
+	BookingID          string              `json:"booking_id,omitempty"`
+	State              domain.BookingState `json:"state"`
+	Position           int64               `json:"position"`
+	WaitingAhead       int64               `json:"waiting_ahead"`
+	WaitingTotal       int64               `json:"waiting_total"`
+	AdmittedSlots      int64               `json:"admitted_slots"`
+	ETASeconds         int64               `json:"eta_seconds"`
+	QueueToken         int64               `json:"queue_token"`
+	LBTimestampNs      int64               `json:"lb_timestamp_ns,omitempty"`
+	RequestTimestamp   *time.Time          `json:"request_timestamp,omitempty"`
+	SeatCount          int                 `json:"seat_count"`
+	RequestedSeatIDs   []string            `json:"requested_seat_ids,omitempty"`
+	Seats              []domain.BookedSeat `json:"seats,omitempty"`
+	ConfirmedBookings  []ConfirmedSummary  `json:"confirmed_bookings,omitempty"`
+	YourSeatIDs        []string            `json:"your_seat_ids,omitempty"`
+	RemainingAllowance int                 `json:"remaining_allowance"`
+	MaxSeatsPerBooking int                 `json:"max_seats_per_booking"`
+	HoldExpiresAt      *time.Time          `json:"hold_expires_at,omitempty"`
+	IdempotencyKey     string              `json:"idempotency_key,omitempty"`
+	AmountPaise        int64               `json:"amount_paise"`
+	SeatCapacity       int                 `json:"seat_capacity"`
+	SeatSold           int                 `json:"seat_sold"`
+	SeatHeld           int                 `json:"seat_held"`
+	SeatAvailable      int                 `json:"seat_available"`
+	Trip               *domain.Trip        `json:"trip,omitempty"`
 }
 
 type CheckoutSession struct {
@@ -170,9 +188,9 @@ func (s *Service) JoinQueue(ctx context.Context, tripID, userID string, req Join
 	if len(seats) == 0 {
 		return nil, store.ErrNotFound
 	}
-	valid := make(map[string]struct{}, len(seats))
+	valid := make(map[string]domain.Seat, len(seats))
 	for _, seat := range seats {
-		valid[seat.ID] = struct{}{}
+		valid[seat.ID] = seat
 	}
 	seen := make(map[string]struct{}, len(req.SeatIDs))
 	requested := make([]string, 0, len(req.SeatIDs))
@@ -191,15 +209,63 @@ func (s *Service) JoinQueue(ctx context.Context, tripID, userID string, req Join
 	if req.SeatCount <= 0 {
 		req.SeatCount = 1
 	}
-	maxSeats := trip.MaxSeatsPerUser
-	if user.MaxSeatsPerBooking > 0 && user.MaxSeatsPerBooking < maxSeats {
-		maxSeats = user.MaxSeatsPerBooking
+	maxPerBooking := trip.MaxSeatsPerUser
+	if maxPerBooking <= 0 {
+		maxPerBooking = 6
 	}
-	if req.SeatCount > maxSeats {
-		req.SeatCount = maxSeats
+	if user.MaxSeatsPerBooking > 0 && user.MaxSeatsPerBooking < maxPerBooking {
+		maxPerBooking = user.MaxSeatsPerBooking
+	}
+	maxTotalPerTrip := maxPerBooking * 2
+	already, _ := s.store.UserHeldOrConfirmedSeats(ctx, tripID, userID)
+	remaining := maxTotalPerTrip - already
+	if remaining <= 0 {
+		return nil, store.ErrSeatLimit
+	}
+	allowedNow := maxPerBooking
+	if remaining < allowedNow {
+		allowedNow = remaining
+	}
+	if req.SeatCount > allowedNow {
+		req.SeatCount = allowedNow
 	}
 	if len(requested) > req.SeatCount {
 		requested = requested[:req.SeatCount]
+	}
+
+	var estAmount int64
+	for _, id := range requested {
+		estAmount += valid[id].FarePaise
+	}
+	if len(requested) < req.SeatCount {
+		estAmount += int64(req.SeatCount-len(requested)) * trip.BaseFarePaise
+	}
+
+	boardingPoint := req.BoardingPoint
+	if boardingPoint == "" && len(trip.BoardingPoints) > 0 {
+		boardingPoint = trip.BoardingPoints[0]
+	}
+	droppingPoint := req.DroppingPoint
+	if droppingPoint == "" && len(trip.DroppingPoints) > 0 {
+		droppingPoint = trip.DroppingPoints[0]
+	}
+	passengers := make([]domain.Passenger, 0, req.SeatCount)
+	for i := 0; i < req.SeatCount; i++ {
+		var p domain.Passenger
+		if i < len(req.Passengers) {
+			p = req.Passengers[i]
+		}
+		if p.Name == "" {
+			if i == 0 && user.FullName != "" {
+				p.Name = user.FullName
+			} else {
+				p.Name = fmt.Sprintf("Passenger %d", i+1)
+			}
+		}
+		if p.Age < 0 || p.Age > 120 {
+			p.Age = 0
+		}
+		passengers = append(passengers, p)
 	}
 
 	token, err := s.q.NextToken(ctx, tripID)
@@ -219,6 +285,10 @@ func (s *Service) JoinQueue(ctx context.Context, tripID, userID string, req Join
 		UserID:           userID,
 		SeatCount:        req.SeatCount,
 		RequestedSeats:   requested,
+		AmountPaise:      estAmount,
+		BoardingPoint:    boardingPoint,
+		DroppingPoint:    droppingPoint,
+		Passengers:       passengers,
 		QueueToken:       token,
 		LBTimestampNs:    req.LBTimestampNs,
 		RequestTimestamp: reqTime,
@@ -250,17 +320,99 @@ func (s *Service) QueueStatus(ctx context.Context, tripID, userID string) (*Queu
 		return nil, err
 	}
 	b, err := s.store.ActiveBookingForUser(ctx, tripID, userID)
-	if errors.Is(err, store.ErrNotFound) {
-		return &QueueStatus{
-			TripID: tripID, State: "", SeatCapacity: trip.TotalSeats,
-			SeatSold: trip.SoldSeats, SeatHeld: trip.HeldSeats, SeatAvailable: trip.AvailableSeats,
-			Trip: trip,
-		}, nil
-	}
-	if err != nil {
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		return nil, err
 	}
-	return s.statusFor(ctx, trip, b)
+	if b != nil {
+		return s.statusFor(ctx, trip, b)
+	}
+
+	st := &QueueStatus{
+		TripID:        tripID,
+		State:         "",
+		SeatCapacity:  trip.TotalSeats,
+		SeatSold:      trip.SoldSeats,
+		SeatHeld:      trip.HeldSeats,
+		SeatAvailable: trip.AvailableSeats,
+		Trip:          trip,
+	}
+	s.populateUserTripSummary(ctx, trip, userID, st)
+	if admitted, aErr := s.q.AdmittedCount(ctx, trip.ID); aErr == nil {
+		st.AdmittedSlots = admitted
+	}
+	if _, total, _, pErr := s.q.Position(ctx, trip.ID, userID); pErr == nil {
+		st.WaitingTotal = total
+	}
+	// If the user already owns CONFIRMED ticket(s) on this bus (and has no new active queue slot),
+	// surface their confirmed summary while still letting them book remaining seats!
+	if len(st.ConfirmedBookings) > 0 {
+		var totalAmt int64
+		var totalSeats int
+		var combinedSeats []domain.BookedSeat
+		for _, cb := range st.ConfirmedBookings {
+			totalAmt += cb.AmountPaise
+			totalSeats += cb.SeatCount
+			combinedSeats = append(combinedSeats, cb.Seats...)
+		}
+		st.State = domain.BookingConfirmed
+		st.BookingID = st.ConfirmedBookings[0].BookingID
+		st.AmountPaise = totalAmt
+		st.SeatCount = totalSeats
+		st.Seats = combinedSeats
+		return st, nil
+	}
+	// Otherwise surface the latest terminal outcome (FAILED / EXPIRED / SOLD_OUT / CANCELLED) if any.
+	if term, tErr := s.store.LatestTerminalBookingForUserTrip(ctx, tripID, userID); tErr == nil && term != nil {
+		st.State = term.State
+		st.BookingID = term.ID
+		st.AmountPaise = term.AmountPaise
+		st.SeatCount = term.SeatCount
+	}
+	return st, nil
+}
+
+func (s *Service) populateUserTripSummary(ctx context.Context, trip *domain.Trip, userID string, st *QueueStatus) {
+	maxPerBooking := trip.MaxSeatsPerUser
+	if maxPerBooking <= 0 {
+		maxPerBooking = 6
+	}
+	if u, err := s.store.GetUserByID(ctx, userID); err == nil && u.MaxSeatsPerBooking > 0 && u.MaxSeatsPerBooking < maxPerBooking {
+		maxPerBooking = u.MaxSeatsPerBooking
+	}
+	st.MaxSeatsPerBooking = maxPerBooking
+	already, _ := s.store.UserHeldOrConfirmedSeats(ctx, trip.ID, userID)
+	rem := maxPerBooking*2 - already
+	if rem < 0 {
+		rem = 0
+	}
+	if rem > maxPerBooking {
+		rem = maxPerBooking
+	}
+	st.RemainingAllowance = rem
+
+	confirmed, err := s.store.ConfirmedBookingsForUserTrip(ctx, trip.ID, userID)
+	if err != nil || len(confirmed) == 0 {
+		return
+	}
+	summaries := make([]ConfirmedSummary, 0, len(confirmed))
+	yourSeats := make([]string, 0, len(confirmed)*2)
+	for _, cb := range confirmed {
+		cSeats, _ := s.store.LiveBookingSeats(ctx, cb.ID)
+		for _, seat := range cSeats {
+			yourSeats = append(yourSeats, seat.SeatID)
+		}
+		summaries = append(summaries, ConfirmedSummary{
+			BookingID:     cb.ID,
+			AmountPaise:   cb.AmountPaise,
+			SeatCount:     cb.SeatCount,
+			Seats:         cSeats,
+			BoardingPoint: cb.BoardingPoint,
+			DroppingPoint: cb.DroppingPoint,
+			ConfirmedAt:   cb.ConfirmedAt,
+		})
+	}
+	st.ConfirmedBookings = summaries
+	st.YourSeatIDs = yourSeats
 }
 
 func (s *Service) statusFor(ctx context.Context, trip *domain.Trip, b *domain.Booking) (*QueueStatus, error) {
@@ -273,6 +425,7 @@ func (s *Service) statusFor(ctx context.Context, trip *domain.Trip, b *domain.Bo
 		LBTimestampNs:    b.LBTimestampNs,
 		RequestTimestamp: &reqTS,
 		SeatCount:        b.SeatCount,
+		RequestedSeatIDs: b.RequestedSeats,
 		AmountPaise:      b.AmountPaise,
 		SeatCapacity:     trip.TotalSeats,
 		SeatSold:         trip.SoldSeats,
@@ -280,6 +433,7 @@ func (s *Service) statusFor(ctx context.Context, trip *domain.Trip, b *domain.Bo
 		SeatAvailable:    trip.AvailableSeats,
 		Trip:             trip,
 	}
+	s.populateUserTripSummary(ctx, trip, b.UserID, st)
 	if b.State == domain.BookingSeatHeld || b.State == domain.BookingPaymentPending || b.State == domain.BookingConfirmed {
 		st.HoldExpiresAt = b.HoldExpiresAt
 		st.IdempotencyKey = b.IdempotencyKey
@@ -343,7 +497,7 @@ func (s *Service) LeaveQueue(ctx context.Context, tripID, userID string) error {
 		return err
 	}
 	if b.State == domain.BookingConfirmed {
-		return fmt.Errorf("%w: confirmed bookings are a post-sale workflow", store.ErrConflict)
+		return fmt.Errorf("%w: use POST /api/v1/bookings/{id}/cancel for confirmed tickets", store.ErrConflict)
 	}
 	if _, err := s.store.ReleaseBooking(ctx, store.ReleaseInput{
 		BookingID: b.ID,
@@ -364,6 +518,76 @@ func (s *Service) LeaveQueue(ctx context.Context, tripID, userID string) error {
 	s.triggerOutbox()
 	s.TriggerPromotion(tripID)
 	return nil
+}
+
+// PreviewCancellation returns the exact refund slab calculation for cancelling all or selected seats.
+func (s *Service) PreviewCancellation(ctx context.Context, bookingID, userID string, seatIDs []string) (*domain.CancellationPreview, error) {
+	b, err := s.store.GetBookingForUser(ctx, bookingID, userID)
+	if err != nil {
+		return nil, err
+	}
+	if b.State != domain.BookingConfirmed {
+		return nil, store.ErrConflict
+	}
+	trip, err := s.store.GetTrip(ctx, b.TripID)
+	if err != nil {
+		return nil, err
+	}
+	liveSeats, err := s.store.LiveBookingSeats(ctx, b.ID)
+	if err != nil {
+		return nil, err
+	}
+	var baseAmount int64
+	if len(seatIDs) == 0 {
+		baseAmount = b.AmountPaise
+	} else {
+		want := make(map[string]bool, len(seatIDs))
+		for _, id := range seatIDs {
+			want[id] = true
+		}
+		matched := 0
+		for _, st := range liveSeats {
+			if want[st.SeatID] {
+				baseAmount += st.FarePaise
+				matched++
+			}
+		}
+		if matched == 0 || matched != len(want) {
+			return nil, store.ErrConflict
+		}
+	}
+	preview := store.ComputeCancellationPreview(baseAmount, trip.DepartureAt, time.Now().UTC())
+	return &preview, nil
+}
+
+// CancelBooking cancels all or selected seats of a CONFIRMED ticket, processes the PSP refund
+// immediately when possible, and triggers waiting-queue promotion into the newly freed seats.
+func (s *Service) CancelBooking(ctx context.Context, bookingID, userID string, seatIDs []string, reason string) (*store.CancelBookingResult, error) {
+	res, err := s.store.CancelConfirmedBooking(ctx, store.CancelBookingInput{
+		BookingID: bookingID,
+		UserID:    userID,
+		SeatIDs:   seatIDs,
+		Reason:    reason,
+	})
+	if err != nil {
+		return nil, err
+	}
+	s.incMetric("pq_bookings_cancelled_total", nil)
+	// Attempt synchronous refund settlement so the user immediately gets their gateway refund reference;
+	// if the PSP is momentarily slow, refundLoop retries durably in the background.
+	if res.RefundID != "" {
+		refundCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+		s.ProcessRefundsOnce(refundCtx)
+		cancel()
+		s.triggerRefunds()
+	}
+	_ = s.q.PublishUser(ctx, userID, map[string]any{
+		"type": "booking.updated", "trip_id": res.TripID, "state": res.Booking.State,
+	})
+	_ = s.q.PublishTrip(ctx, res.TripID, map[string]any{"type": "trip.updated", "trip_id": res.TripID})
+	s.triggerOutbox()
+	s.TriggerPromotion(res.TripID)
+	return res, nil
 }
 
 // --- Payment orchestration ------------------------------------------------

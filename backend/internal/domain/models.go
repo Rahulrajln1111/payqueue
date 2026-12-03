@@ -126,8 +126,11 @@ type Trip struct {
 	DistanceKM      int        `json:"distance_km"`
 	BusName         string     `json:"bus_name"`
 	BusType         string     `json:"bus_type"`
+	BusRegistration string     `json:"bus_registration,omitempty"`
 	OperatorName    string     `json:"operator_name"`
 	Amenities       []string   `json:"amenities"`
+	BoardingPoints  []string   `json:"boarding_points,omitempty"`
+	DroppingPoints  []string   `json:"dropping_points,omitempty"`
 	AvailableSeats  int        `json:"available_seats"`
 	HeldSeats       int        `json:"held_seats"`
 	SoldSeats       int        `json:"sold_seats"`
@@ -145,29 +148,63 @@ type Seat struct {
 	HoldExpiresAt *time.Time `json:"hold_expires_at,omitempty"`
 }
 
+type Passenger struct {
+	Name      string `json:"name"`
+	Age       int    `json:"age,omitempty"`
+	Gender    string `json:"gender,omitempty"`
+	SeatLabel string `json:"seat_label,omitempty"`
+}
+
 type Booking struct {
-	ID               string       `json:"id"`
-	TripID           string       `json:"trip_id"`
-	UserID           string       `json:"user_id"`
-	State            BookingState `json:"state"`
-	SeatCount        int          `json:"seat_count"`
-	RequestedSeats   []string     `json:"requested_seat_ids"`
-	AmountPaise      int64        `json:"amount_paise"`
-	QueueToken       int64        `json:"queue_token"`
-	LBTimestampNs    int64        `json:"lb_timestamp_ns,omitempty"`
-	RequestTimestamp time.Time    `json:"request_timestamp"`
-	IdempotencyKey   string       `json:"idempotency_key,omitempty"`
-	HoldExpiresAt    *time.Time   `json:"hold_expires_at,omitempty"`
-	FailureCode      string       `json:"failure_code,omitempty"`
-	CreatedAt        time.Time    `json:"created_at"`
-	UpdatedAt        time.Time    `json:"updated_at"`
-	ConfirmedAt      *time.Time   `json:"confirmed_at,omitempty"`
+	ID                 string       `json:"id"`
+	TripID             string       `json:"trip_id"`
+	UserID             string       `json:"user_id"`
+	State              BookingState `json:"state"`
+	SeatCount          int          `json:"seat_count"`
+	RequestedSeats     []string     `json:"requested_seat_ids"`
+	AmountPaise        int64        `json:"amount_paise"`
+	RefundedPaise      int64        `json:"refunded_paise,omitempty"`
+	BoardingPoint      string       `json:"boarding_point,omitempty"`
+	DroppingPoint      string       `json:"dropping_point,omitempty"`
+	Passengers         []Passenger  `json:"passengers,omitempty"`
+	QueueToken         int64        `json:"queue_token"`
+	LBTimestampNs      int64        `json:"lb_timestamp_ns,omitempty"`
+	RequestTimestamp   time.Time    `json:"request_timestamp"`
+	IdempotencyKey     string       `json:"idempotency_key,omitempty"`
+	HoldExpiresAt      *time.Time   `json:"hold_expires_at,omitempty"`
+	FailureCode        string       `json:"failure_code,omitempty"`
+	CancellationReason string       `json:"cancellation_reason,omitempty"`
+	CreatedAt          time.Time    `json:"created_at"`
+	UpdatedAt          time.Time    `json:"updated_at"`
+	ConfirmedAt        *time.Time   `json:"confirmed_at,omitempty"`
+	CancelledAt        *time.Time   `json:"cancelled_at,omitempty"`
 }
 
 type BookedSeat struct {
-	SeatID    string `json:"seat_id"`
-	Label     string `json:"label"`
-	FarePaise int64  `json:"fare_paise"`
+	SeatID     string     `json:"seat_id"`
+	Label      string     `json:"label"`
+	FarePaise  int64      `json:"fare_paise"`
+	Deck       string     `json:"deck,omitempty"`
+	SeatType   string     `json:"seat_type,omitempty"`
+	ReleasedAt *time.Time `json:"released_at,omitempty"`
+}
+
+type CancellationTier struct {
+	Label         string `json:"label"`
+	MinHours      int    `json:"min_hours"`
+	RefundPercent int    `json:"refund_percent"`
+}
+
+type CancellationPreview struct {
+	Allowed             bool               `json:"allowed"`
+	Reason              string             `json:"reason,omitempty"`
+	HoursUntilDeparture float64            `json:"hours_until_departure"`
+	AppliedTier         string             `json:"applied_tier"`
+	RefundPercent       int                `json:"refund_percent"`
+	BaseAmountPaise     int64              `json:"base_amount_paise"`
+	RefundAmountPaise   int64              `json:"refund_amount_paise"`
+	CancellationFeePaise int64             `json:"cancellation_fee_paise"`
+	Tiers               []CancellationTier `json:"tiers"`
 }
 
 type Payment struct {

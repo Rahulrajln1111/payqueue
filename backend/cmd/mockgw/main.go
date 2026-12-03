@@ -33,17 +33,18 @@ import (
 var checkoutHTML []byte
 
 type order struct {
-	ID            string            `json:"id"`
-	Amount        int64             `json:"amount"`
-	Currency      string            `json:"currency"`
-	Receipt       string            `json:"receipt,omitempty"`
-	Notes         map[string]string `json:"notes,omitempty"`
-	Status        string            `json:"status"`
-	PaymentID     string            `json:"payment_id,omitempty"`
-	Method        string            `json:"method,omitempty"`
-	FailureReason string            `json:"failure_reason,omitempty"`
-	CreatedAt     time.Time         `json:"created_at"`
-	UpdatedAt     time.Time         `json:"updated_at"`
+	ID             string            `json:"id"`
+	Amount         int64             `json:"amount"`
+	RefundedAmount int64             `json:"refunded_amount,omitempty"`
+	Currency       string            `json:"currency"`
+	Receipt        string            `json:"receipt,omitempty"`
+	Notes          map[string]string `json:"notes,omitempty"`
+	Status         string            `json:"status"`
+	PaymentID      string            `json:"payment_id,omitempty"`
+	Method         string            `json:"method,omitempty"`
+	FailureReason  string            `json:"failure_reason,omitempty"`
+	CreatedAt      time.Time         `json:"created_at"`
+	UpdatedAt      time.Time         `json:"updated_at"`
 }
 
 type app struct {
@@ -363,21 +364,30 @@ func (a *app) handleRefund(w http.ResponseWriter, r *http.Request) {
 	}
 	a.mu.Lock()
 	o, ok := a.byPayment[req.PaymentID]
-	if !ok || o.Status == "failed" {
+	if ok && o.Status == "failed" {
 		a.mu.Unlock()
 		writeError(w, 404, "PAYMENT_NOT_FOUND", "No captured payment with that id.")
 		return
 	}
-	if req.Amount > o.Amount {
-		a.mu.Unlock()
-		writeError(w, 422, "INVALID_AMOUNT", "Refund exceeds the captured amount.")
-		return
-	}
-	o.Status = "refunded"
-	o.UpdatedAt = time.Now().UTC()
 	amount := req.Amount
-	if amount == 0 {
-		amount = o.Amount
+	if ok {
+		if amount == 0 {
+			amount = o.Amount - o.RefundedAmount
+		}
+		if amount+o.RefundedAmount > o.Amount {
+			a.mu.Unlock()
+			writeError(w, 422, "INVALID_AMOUNT", "Refund exceeds the captured amount.")
+			return
+		}
+		o.RefundedAmount += amount
+		if o.RefundedAmount >= o.Amount {
+			o.Status = "refunded"
+		}
+		o.UpdatedAt = time.Now().UTC()
+	} else if !strings.HasPrefix(req.PaymentID, "pay_") {
+		a.mu.Unlock()
+		writeError(w, 404, "PAYMENT_NOT_FOUND", "No captured payment with that id.")
+		return
 	}
 	a.mu.Unlock()
 	refundID := "rfnd_" + randHex(10)

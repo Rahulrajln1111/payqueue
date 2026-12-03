@@ -272,8 +272,11 @@ export function HomePage() {
           <article className="how-card">
             <span className="how-num">01</span>
             <SeatIcon size={22} />
-            <h3>Pick your seats</h3>
-            <p>Choose up to four seats on the bus map. Your preference is noted, not promised.</p>
+            <h3>Pick up to 6 seats</h3>
+            <p>
+              Choose up to 6 seats per booking with boarding stops &amp; passenger details — plus book again
+              anytime for larger groups.
+            </p>
           </article>
           <article className="how-card">
             <span className="how-num">02</span>
@@ -311,8 +314,8 @@ export function HomePage() {
             <span>idempotent payment convergence</span>
           </div>
           <div>
-            <strong>Late capture</strong>
-            <span>automatically refunded</span>
+            <strong>Easy cancellation</strong>
+            <span>up to 90% instant refund</span>
           </div>
         </div>
       </section>

@@ -19,16 +19,23 @@ var (
 	ErrInsufficientSeats = errors.New("fewer seats currently available than requested")
 	// ErrInsufficientInventory means permanently fewer unsold seats remain than requested.
 	ErrInsufficientInventory = errors.New("fewer unsold seats remain than requested")
+	// ErrDeparturePassed means post-booking cancellation was attempted after departure.
+	ErrDeparturePassed = errors.New("cannot cancel after the bus has departed")
 )
 
-const bookingColumns = `id, trip_id, user_id, state, seat_count, requested_seat_ids, amount_paise,
-	queue_token, lb_timestamp_ns, request_timestamp, idempotency_key, hold_expires_at, failure_code, created_at, updated_at, confirmed_at`
+const bookingColumns = `id, trip_id, user_id, state, seat_count, requested_seat_ids, amount_paise, refunded_paise,
+	boarding_point, dropping_point, passengers, queue_token, lb_timestamp_ns, request_timestamp, idempotency_key,
+	hold_expires_at, failure_code, cancellation_reason, created_at, updated_at, confirmed_at, cancelled_at`
 
 type JoinInput struct {
 	TripID           string
 	UserID           string
 	SeatCount        int
 	RequestedSeats   []string
+	AmountPaise      int64
+	BoardingPoint    string
+	DroppingPoint    string
+	Passengers       []domain.Passenger
 	QueueToken       int64
 	LBTimestampNs    int64
 	RequestTimestamp time.Time
@@ -57,10 +64,15 @@ func (s *Store) CreateQueueBooking(ctx context.Context, in JoinInput) (*domain.B
 		}
 	}
 	var created *domain.Booking
-	err := s.withTx(ctx, func(tx pgx.Tx) error {
+	passengersJSON, err := json.Marshal(in.Passengers)
+	if err != nil || len(in.Passengers) == 0 {
+		passengersJSON = []byte(`[]`)
+	}
+	err = s.withTx(ctx, func(tx pgx.Tx) error {
 		state := domain.BookingQueued
 		var status string
-		if err := tx.QueryRow(ctx, `SELECT status FROM trips WHERE id = $1`, in.TripID).Scan(&status); err != nil {
+		var baseFare int64
+		if err := tx.QueryRow(ctx, `SELECT status, base_fare_paise FROM trips WHERE id = $1`, in.TripID).Scan(&status, &baseFare); err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
 				return ErrNotFound
 			}
@@ -69,13 +81,19 @@ func (s *Store) CreateQueueBooking(ctx context.Context, in JoinInput) (*domain.B
 		if domain.TripStatus(status) == domain.TripOpen {
 			state = domain.BookingWaiting
 		}
+		estAmount := in.AmountPaise
+		if estAmount <= 0 {
+			estAmount = int64(in.SeatCount) * baseFare
+		}
 		const q = `
-			INSERT INTO bookings (trip_id, user_id, state, seat_count, requested_seat_ids,
+			INSERT INTO bookings (trip_id, user_id, state, seat_count, requested_seat_ids, amount_paise,
+			                      boarding_point, dropping_point, passengers,
 			                      queue_token, lb_timestamp_ns, request_timestamp, idempotency_key)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10, $11, $12, $13)
 			RETURNING ` + bookingColumns
 		b, err := scanBooking(tx.QueryRow(ctx, q, in.TripID, in.UserID, string(state),
-			in.SeatCount, in.RequestedSeats, in.QueueToken, in.LBTimestampNs, reqTime, in.IdempotencyKey))
+			in.SeatCount, in.RequestedSeats, estAmount, in.BoardingPoint, in.DroppingPoint, string(passengersJSON),
+			in.QueueToken, in.LBTimestampNs, reqTime, in.IdempotencyKey))
 		if err != nil {
 			if isUniqueViolation(err) {
 				return ErrActiveBooking
@@ -126,19 +144,73 @@ func (s *Store) GetBookingForUser(ctx context.Context, id, userID string) (*doma
 	return b, err
 }
 
-// ActiveBookingForUser returns the user's live booking on a trip, if any.
+// ActiveBookingForUser returns the user's in-progress queue/hold booking on a trip, if any.
+// Already-paid CONFIRMED bookings do NOT block new bookings, matching real-world booking apps.
 func (s *Store) ActiveBookingForUser(ctx context.Context, tripID, userID string) (*domain.Booking, error) {
 	if !validUUID(tripID) || !validUUID(userID) {
 		return nil, ErrNotFound
 	}
 	b, err := scanBooking(s.Pool.QueryRow(ctx, `SELECT `+bookingColumns+` FROM bookings
 		WHERE trip_id = $1 AND user_id = $2
-		  AND state IN ('QUEUED', 'WAITING', 'SEAT_HELD', 'PAYMENT_PENDING', 'CONFIRMED')`,
+		  AND state IN ('QUEUED', 'WAITING', 'SEAT_HELD', 'PAYMENT_PENDING')
+		ORDER BY created_at DESC LIMIT 1`,
 		tripID, userID))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}
 	return b, err
+}
+
+// ConfirmedBookingsForUserTrip lists all CONFIRMED tickets owned by userID on tripID.
+func (s *Store) ConfirmedBookingsForUserTrip(ctx context.Context, tripID, userID string) ([]domain.Booking, error) {
+	if !validUUID(tripID) || !validUUID(userID) {
+		return nil, nil
+	}
+	rows, err := s.Pool.Query(ctx, `SELECT `+bookingColumns+` FROM bookings
+		WHERE trip_id = $1 AND user_id = $2 AND state = 'CONFIRMED'
+		ORDER BY confirmed_at DESC NULLS LAST, created_at DESC`, tripID, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []domain.Booking
+	for rows.Next() {
+		b, err := scanBooking(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *b)
+	}
+	return out, rows.Err()
+}
+
+// LatestTerminalBookingForUserTrip returns the most recent terminal outcome on this trip.
+func (s *Store) LatestTerminalBookingForUserTrip(ctx context.Context, tripID, userID string) (*domain.Booking, error) {
+	if !validUUID(tripID) || !validUUID(userID) {
+		return nil, ErrNotFound
+	}
+	b, err := scanBooking(s.Pool.QueryRow(ctx, `SELECT `+bookingColumns+` FROM bookings
+		WHERE trip_id = $1 AND user_id = $2
+		  AND state IN ('FAILED', 'EXPIRED', 'SOLD_OUT', 'CANCELLED')
+		ORDER BY updated_at DESC LIMIT 1`, tripID, userID))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	return b, err
+}
+
+// UserHeldOrConfirmedSeats returns how many seats userID currently holds or owns on tripID.
+func (s *Store) UserHeldOrConfirmedSeats(ctx context.Context, tripID, userID string) (int, error) {
+	if !validUUID(tripID) || !validUUID(userID) {
+		return 0, nil
+	}
+	var total int
+	err := s.Pool.QueryRow(ctx, `
+		SELECT COALESCE(sum(seat_count), 0) FROM bookings
+		WHERE trip_id = $1 AND user_id = $2
+		  AND state IN ('SEAT_HELD', 'PAYMENT_PENDING', 'CONFIRMED')`,
+		tripID, userID).Scan(&total)
+	return total, err
 }
 
 func (s *Store) ListBookingsForUser(ctx context.Context, userID string, limit int) ([]domain.Booking, error) {
@@ -170,8 +242,12 @@ func (s *Store) LiveBookingSeats(ctx context.Context, bookingID string) ([]domai
 	if !validUUID(bookingID) {
 		return nil, nil
 	}
-	rows, err := s.Pool.Query(ctx, `SELECT seat_id, label, fare_paise FROM booking_seats
-		WHERE booking_id = $1 AND released_at IS NULL ORDER BY label`, bookingID)
+	rows, err := s.Pool.Query(ctx, `
+		SELECT bs.seat_id, bs.label, bs.fare_paise, s.deck, s.seat_type
+		FROM booking_seats bs
+		JOIN seats s ON s.id = bs.seat_id
+		WHERE bs.booking_id = $1 AND bs.released_at IS NULL
+		ORDER BY bs.label`, bookingID)
 	if err != nil {
 		return nil, err
 	}
@@ -179,7 +255,34 @@ func (s *Store) LiveBookingSeats(ctx context.Context, bookingID string) ([]domai
 	var seats []domain.BookedSeat
 	for rows.Next() {
 		var seat domain.BookedSeat
-		if err := rows.Scan(&seat.SeatID, &seat.Label, &seat.FarePaise); err != nil {
+		if err := rows.Scan(&seat.SeatID, &seat.Label, &seat.FarePaise, &seat.Deck, &seat.SeatType); err != nil {
+			return nil, err
+		}
+		seats = append(seats, seat)
+	}
+	return seats, rows.Err()
+}
+
+// AllBookingSeats returns both live and previously released seats for a booking,
+// so cancelled/expired tickets preserve their historical seat numbers.
+func (s *Store) AllBookingSeats(ctx context.Context, bookingID string) ([]domain.BookedSeat, error) {
+	if !validUUID(bookingID) {
+		return nil, nil
+	}
+	rows, err := s.Pool.Query(ctx, `
+		SELECT bs.seat_id, bs.label, bs.fare_paise, s.deck, s.seat_type, bs.released_at
+		FROM booking_seats bs
+		JOIN seats s ON s.id = bs.seat_id
+		WHERE bs.booking_id = $1
+		ORDER BY bs.released_at NULLS FIRST, bs.label`, bookingID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var seats []domain.BookedSeat
+	for rows.Next() {
+		var seat domain.BookedSeat
+		if err := rows.Scan(&seat.SeatID, &seat.Label, &seat.FarePaise, &seat.Deck, &seat.SeatType, &seat.ReleasedAt); err != nil {
 			return nil, err
 		}
 		seats = append(seats, seat)
@@ -235,20 +338,24 @@ func (s *Store) PromoteBooking(ctx context.Context, in PromotionInput) (*Promoti
 			return ErrConflict
 		}
 
-		// Per-user cap across concurrent holds is part of eligibility.
+		// Per-booking cap (default 6) and total per-user trip cap across repeat bookings (2x per-booking).
 		var already int
-		var maxPer int
+		var maxPerBooking int
 		if err := tx.QueryRow(ctx, `
 			SELECT COALESCE((SELECT sum(seat_count) FROM bookings
 			                 WHERE trip_id = $1 AND user_id = $2 AND id <> $3
 			                   AND state IN ('SEAT_HELD', 'PAYMENT_PENDING', 'CONFIRMED')), 0),
 			       LEAST((SELECT max_seats_per_user FROM trips WHERE id = $1),
-			             COALESCE((SELECT max_seats_per_booking FROM users WHERE id = $2), 4))`,
-			in.TripID, in.UserID, in.BookingID).Scan(&already, &maxPer); err != nil {
+			             COALESCE((SELECT max_seats_per_booking FROM users WHERE id = $2), 6))`,
+			in.TripID, in.UserID, in.BookingID).Scan(&already, &maxPerBooking); err != nil {
 			return err
 		}
+		maxTotalPerTrip := maxPerBooking * 2
 		want := b.SeatCount
-		if allowed := maxPer - already; want > allowed {
+		if want > maxPerBooking {
+			want = maxPerBooking
+		}
+		if allowed := maxTotalPerTrip - already; want > allowed {
 			want = allowed
 		}
 		if want <= 0 {
@@ -364,12 +471,24 @@ func (s *Store) PromoteBooking(ctx context.Context, in PromotionInput) (*Promoti
 			return err
 		}
 
+		passengers := make([]domain.Passenger, len(picked))
+		for i, seat := range picked {
+			if i < len(b.Passengers) {
+				passengers[i] = b.Passengers[i]
+			}
+			if passengers[i].Name == "" {
+				passengers[i].Name = fmt.Sprintf("Passenger %d", i+1)
+			}
+			passengers[i].SeatLabel = seat.Label
+		}
+		passengersRaw, _ := json.Marshal(passengers)
+
 		updated, err := scanBooking(tx.QueryRow(ctx, `
 			UPDATE bookings
-			SET state = 'SEAT_HELD', seat_count = $2, amount_paise = $3,
-			    hold_expires_at = $4, failure_code = '', version = version + 1, updated_at = now()
+			SET state = 'SEAT_HELD', seat_count = $2, amount_paise = $3, passengers = $4::jsonb,
+			    hold_expires_at = $5, failure_code = '', version = version + 1, updated_at = now()
 			WHERE id = $1
-			RETURNING `+bookingColumns, in.BookingID, len(picked), amount, expiresAt))
+			RETURNING `+bookingColumns, in.BookingID, len(picked), amount, string(passengersRaw), expiresAt))
 		if err != nil {
 			return err
 		}
@@ -688,14 +807,307 @@ func (s *Store) QueueSnapshot(ctx context.Context, tripID string) (*QueueSnapsho
 func scanBooking(row rowScanner) (*domain.Booking, error) {
 	var b domain.Booking
 	var state string
+	var passengersRaw []byte
 	if err := row.Scan(&b.ID, &b.TripID, &b.UserID, &state, &b.SeatCount, &b.RequestedSeats,
-		&b.AmountPaise, &b.QueueToken, &b.LBTimestampNs, &b.RequestTimestamp,
-		&b.IdempotencyKey, &b.HoldExpiresAt, &b.FailureCode,
-		&b.CreatedAt, &b.UpdatedAt, &b.ConfirmedAt); err != nil {
+		&b.AmountPaise, &b.RefundedPaise, &b.BoardingPoint, &b.DroppingPoint, &passengersRaw,
+		&b.QueueToken, &b.LBTimestampNs, &b.RequestTimestamp,
+		&b.IdempotencyKey, &b.HoldExpiresAt, &b.FailureCode, &b.CancellationReason,
+		&b.CreatedAt, &b.UpdatedAt, &b.ConfirmedAt, &b.CancelledAt); err != nil {
 		return nil, err
 	}
 	b.State = domain.BookingState(state)
+	if len(passengersRaw) > 0 {
+		_ = json.Unmarshal(passengersRaw, &b.Passengers)
+	}
 	return &b, nil
+}
+
+// StandardCancellationTiers returns the time-slabbed cancellation policy mirroring real intercity bus operators.
+func StandardCancellationTiers() []domain.CancellationTier {
+	return []domain.CancellationTier{
+		{Label: "More than 24 hours before departure", MinHours: 24, RefundPercent: 90},
+		{Label: "12 to 24 hours before departure", MinHours: 12, RefundPercent: 75},
+		{Label: "4 to 12 hours before departure", MinHours: 4, RefundPercent: 50},
+		{Label: "Less than 4 hours before departure", MinHours: 0, RefundPercent: 25},
+	}
+}
+
+// ComputeCancellationPreview calculates the exact refund and cancellation fee for baseAmountPaise.
+func ComputeCancellationPreview(baseAmountPaise int64, departureAt, now time.Time) domain.CancellationPreview {
+	tiers := StandardCancellationTiers()
+	if !departureAt.After(now) {
+		return domain.CancellationPreview{
+			Allowed:              false,
+			Reason:               "The bus has already departed; tickets can no longer be cancelled.",
+			HoursUntilDeparture:  0,
+			AppliedTier:          "After departure (0% refund)",
+			RefundPercent:        0,
+			BaseAmountPaise:      baseAmountPaise,
+			RefundAmountPaise:    0,
+			CancellationFeePaise: baseAmountPaise,
+			Tiers:                tiers,
+		}
+	}
+	hours := departureAt.Sub(now).Hours()
+	applied := tiers[len(tiers)-1]
+	for _, tier := range tiers {
+		if hours >= float64(tier.MinHours) {
+			applied = tier
+			break
+		}
+	}
+	refund := (baseAmountPaise * int64(applied.RefundPercent)) / 100
+	fee := baseAmountPaise - refund
+	return domain.CancellationPreview{
+		Allowed:              true,
+		HoursUntilDeparture:  hours,
+		AppliedTier:          applied.Label,
+		RefundPercent:        applied.RefundPercent,
+		BaseAmountPaise:      baseAmountPaise,
+		RefundAmountPaise:    refund,
+		CancellationFeePaise: fee,
+		Tiers:                tiers,
+	}
+}
+
+type CancelBookingInput struct {
+	BookingID string
+	UserID    string
+	SeatIDs   []string // optional: empty cancels all live seats; subset performs partial seat cancellation
+	Reason    string
+}
+
+type CancelBookingResult struct {
+	Booking        *domain.Booking
+	TripID         string
+	CancelledSeats []domain.BookedSeat
+	RemainingSeats []domain.BookedSeat
+	FullCancel     bool
+	TripReopened   bool
+	Preview        domain.CancellationPreview
+	RefundID       string
+}
+
+// CancelConfirmedBooking cancels all or selected seats of a CONFIRMED booking before departure,
+// returns the seats to AVAILABLE, re-opens a COMPLETE trip if applicable, and queues a gateway refund.
+func (s *Store) CancelConfirmedBooking(ctx context.Context, in CancelBookingInput) (*CancelBookingResult, error) {
+	if !validUUID(in.BookingID) || !validUUID(in.UserID) {
+		return nil, ErrNotFound
+	}
+	reason := in.Reason
+	if reason == "" {
+		reason = "Passenger requested ticket cancellation"
+	}
+	var out *CancelBookingResult
+	err := s.withTx(ctx, func(tx pgx.Tx) error {
+		var tripID string
+		if err := tx.QueryRow(ctx, `SELECT trip_id FROM bookings WHERE id = $1 AND user_id = $2`,
+			in.BookingID, in.UserID).Scan(&tripID); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return ErrNotFound
+			}
+			return err
+		}
+		var departureAt time.Time
+		var tripStatus string
+		if err := tx.QueryRow(ctx, `SELECT departure_at, status FROM trips WHERE id = $1 FOR UPDATE`, tripID).
+			Scan(&departureAt, &tripStatus); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return ErrNotFound
+			}
+			return err
+		}
+		now := time.Now().UTC()
+		if !departureAt.After(now) {
+			return ErrDeparturePassed
+		}
+
+		b, err := scanBooking(tx.QueryRow(ctx, `SELECT `+bookingColumns+`
+			FROM bookings WHERE id = $1 AND user_id = $2 FOR UPDATE`, in.BookingID, in.UserID))
+		if err != nil {
+			return err
+		}
+		if b.State != domain.BookingConfirmed {
+			return ErrConflict
+		}
+
+		rows, err := tx.Query(ctx, `
+			SELECT bs.seat_id, bs.label, bs.fare_paise, s.deck, s.seat_type
+			FROM booking_seats bs
+			JOIN seats s ON s.id = bs.seat_id
+			WHERE bs.booking_id = $1 AND bs.released_at IS NULL
+			ORDER BY bs.label FOR UPDATE OF bs, s`, in.BookingID)
+		if err != nil {
+			return err
+		}
+		var liveSeats []domain.BookedSeat
+		for rows.Next() {
+			var st domain.BookedSeat
+			if err := rows.Scan(&st.SeatID, &st.Label, &st.FarePaise, &st.Deck, &st.SeatType); err != nil {
+				rows.Close()
+				return err
+			}
+			liveSeats = append(liveSeats, st)
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		if len(liveSeats) == 0 {
+			return ErrConflict
+		}
+
+		var cancelSeats, keepSeats []domain.BookedSeat
+		if len(in.SeatIDs) == 0 {
+			cancelSeats = liveSeats
+		} else {
+			want := make(map[string]bool, len(in.SeatIDs))
+			for _, id := range in.SeatIDs {
+				want[id] = true
+			}
+			for _, st := range liveSeats {
+				if want[st.SeatID] {
+					cancelSeats = append(cancelSeats, st)
+				} else {
+					keepSeats = append(keepSeats, st)
+				}
+			}
+			if len(cancelSeats) == 0 || len(cancelSeats) != len(want) {
+				return ErrConflict
+			}
+		}
+
+		fullCancel := len(keepSeats) == 0
+		var cancelFare, keepFare int64
+		cancelIDs := make([]string, len(cancelSeats))
+		cancelLabels := make([]string, len(cancelSeats))
+		cancelledLabelSet := make(map[string]bool, len(cancelSeats))
+		for i, st := range cancelSeats {
+			cancelFare += st.FarePaise
+			cancelIDs[i] = st.SeatID
+			cancelLabels[i] = st.Label
+			cancelledLabelSet[st.Label] = true
+		}
+		for _, st := range keepSeats {
+			keepFare += st.FarePaise
+		}
+
+		preview := ComputeCancellationPreview(cancelFare, departureAt, now)
+		if !preview.Allowed {
+			return ErrDeparturePassed
+		}
+
+		tag, err := tx.Exec(ctx, `
+			UPDATE seats
+			SET status = 'AVAILABLE', holder_user_id = NULL, booking_id = NULL,
+			    hold_expires_at = NULL, version = version + 1
+			WHERE trip_id = $1 AND booking_id = $2 AND id::text = ANY($3) AND status = 'SOLD'`,
+			tripID, in.BookingID, cancelIDs)
+		if err != nil {
+			return err
+		}
+		if int(tag.RowsAffected()) != len(cancelIDs) {
+			return ErrConflict
+		}
+		if _, err := tx.Exec(ctx, `
+			UPDATE booking_seats SET released_at = now()
+			WHERE booking_id = $1 AND seat_id::text = ANY($2) AND released_at IS NULL`,
+			in.BookingID, cancelIDs); err != nil {
+			return err
+		}
+
+		var updated *domain.Booking
+		if fullCancel {
+			updated, err = scanBooking(tx.QueryRow(ctx, `
+				UPDATE bookings
+				SET state = 'CANCELLED', failure_code = 'user_cancelled',
+				    cancellation_reason = $2, cancelled_at = now(),
+				    refunded_paise = refunded_paise + $3,
+				    version = version + 1, updated_at = now()
+				WHERE id = $1
+				RETURNING `+bookingColumns,
+				in.BookingID, reason, preview.RefundAmountPaise))
+		} else {
+			keptPassengers := make([]domain.Passenger, 0, len(keepSeats))
+			for _, p := range b.Passengers {
+				if !cancelledLabelSet[p.SeatLabel] {
+					keptPassengers = append(keptPassengers, p)
+				}
+			}
+			keptJSON, _ := json.Marshal(keptPassengers)
+			updated, err = scanBooking(tx.QueryRow(ctx, `
+				UPDATE bookings
+				SET seat_count = $2, amount_paise = $3, passengers = $4::jsonb,
+				    cancellation_reason = $5, refunded_paise = refunded_paise + $6,
+				    version = version + 1, updated_at = now()
+				WHERE id = $1
+				RETURNING `+bookingColumns,
+				in.BookingID, len(keepSeats), keepFare, string(keptJSON), reason, preview.RefundAmountPaise))
+		}
+		if err != nil {
+			return err
+		}
+
+		reopened := false
+		if domain.TripStatus(tripStatus) == domain.TripComplete {
+			rTag, rErr := tx.Exec(ctx, `
+				UPDATE trips SET status = 'OPEN', updated_at = now()
+				WHERE id = $1 AND status = 'COMPLETE' AND departure_at > now()`, tripID)
+			if rErr != nil {
+				return rErr
+			}
+			reopened = rTag.RowsAffected() == 1
+		}
+
+		var refundID string
+		if preview.RefundAmountPaise > 0 {
+			var gateway, gatewayPaymentID string
+			pErr := tx.QueryRow(ctx, `
+				SELECT gateway, gateway_payment_id FROM payment_transactions WHERE booking_id = $1`,
+				in.BookingID).Scan(&gateway, &gatewayPaymentID)
+			if pErr == nil && gatewayPaymentID != "" {
+				refundReason := fmt.Sprintf("Ticket cancellation (%s, %d%% refund on seats %s)",
+					preview.AppliedTier, preview.RefundPercent, joinLabels(cancelLabels))
+				if err := tx.QueryRow(ctx, `
+					INSERT INTO refunds (booking_id, payment_id, gateway, amount_paise, reason, status)
+					VALUES ($1, $2, $3, $4, $5, 'PENDING')
+					RETURNING id`,
+					in.BookingID, gatewayPaymentID, gateway, preview.RefundAmountPaise, refundReason).Scan(&refundID); err != nil {
+					return err
+				}
+			}
+		}
+
+		title := "Ticket cancelled"
+		if !fullCancel {
+			title = "Partial seat cancellation confirmed"
+		}
+		body := fmt.Sprintf("Seats %s have been cancelled and released. Refund of ₹%.2f (%d%%) has been initiated.",
+			joinLabels(cancelLabels), float64(preview.RefundAmountPaise)/100.0, preview.RefundPercent)
+		if err := notify(ctx, tx, b.UserID, tripID, "booking_cancelled", title, body); err != nil {
+			return err
+		}
+		if err := emit(ctx, tx, "booking.cancelled", in.BookingID, map[string]any{
+			"trip_id": tripID, "booking_id": in.BookingID, "user_id": b.UserID,
+			"cancelled_seats": cancelLabels, "full_cancel": fullCancel,
+			"refund_paise": preview.RefundAmountPaise, "reopened": reopened,
+		}); err != nil {
+			return err
+		}
+
+		out = &CancelBookingResult{
+			Booking:        updated,
+			TripID:         tripID,
+			CancelledSeats: cancelSeats,
+			RemainingSeats: keepSeats,
+			FullCancel:     fullCancel,
+			TripReopened:   reopened,
+			Preview:        preview,
+			RefundID:       refundID,
+		}
+		return nil
+	})
+	return out, err
 }
 
 func notify(ctx context.Context, tx pgx.Tx, userID, tripID, typ, title, body string) error {

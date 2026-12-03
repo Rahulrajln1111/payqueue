@@ -1,9 +1,11 @@
 import type {
   AuthResponse,
   BookingView,
+  CancellationPreview,
   CheckoutSession,
   Meta,
   NotificationItem,
+  Passenger,
   PlatformMetrics,
   QueueStatus,
   Seat,
@@ -134,10 +136,18 @@ export const api = {
       `/api/v1/trips/${encodeURIComponent(id)}`,
     ),
 
-  joinQueue: (tripId: string, seatIds: string[], seatCount: number) =>
+  joinQueue: (
+    tripId: string,
+    seatIds: string[],
+    seatCount: number,
+    options?: { boarding_point?: string; dropping_point?: string; passengers?: Passenger[] },
+  ) =>
     request<{ queue: QueueStatus }>("POST", `/api/v1/trips/${encodeURIComponent(tripId)}/queue/join`, {
       seat_ids: seatIds,
       seat_count: seatCount,
+      boarding_point: options?.boarding_point,
+      dropping_point: options?.dropping_point,
+      passengers: options?.passengers,
     }),
   queueMe: (tripId: string) =>
     request<{ queue: QueueStatus }>("GET", `/api/v1/trips/${encodeURIComponent(tripId)}/queue/me`),
@@ -159,6 +169,15 @@ export const api = {
       stripe_session_id?: string;
     },
   ) => request<BookingView>("POST", `/api/v1/bookings/${encodeURIComponent(bookingId)}/verify-payment`, body),
+  cancelPreview: (bookingId: string, seatIds?: string[]) =>
+    request<{ preview: CancellationPreview }>(
+      "GET",
+      `/api/v1/bookings/${encodeURIComponent(bookingId)}/cancel-preview${qs({
+        seat_ids: seatIds && seatIds.length > 0 ? seatIds.join(",") : undefined,
+      })}`,
+    ),
+  cancelBooking: (bookingId: string, body: { seat_ids?: string[]; reason?: string }) =>
+    request<BookingView>("POST", `/api/v1/bookings/${encodeURIComponent(bookingId)}/cancel`, body),
 
   notifications: () =>
     request<{ notifications: NotificationItem[]; unread: number }>("GET", "/api/v1/notifications"),

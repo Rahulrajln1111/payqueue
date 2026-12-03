@@ -169,7 +169,7 @@ func setupTestEnv(t *testing.T) *testEnv {
 		JWTSecret:            "test-jwt-secret-0123456789abcdef0123456789",
 		JWTTTL:               time.Hour,
 		HoldTTL:              120 * time.Second,
-		MaxSeatsPerUser:      4,
+		MaxSeatsPerUser:      6,
 		PaymentGateway:       "mock",
 		AllowedOrigins:       []string{"http://localhost:5173"},
 		MockGatewayURL:       pspSrv.URL,
@@ -281,7 +281,7 @@ func (e *testEnv) registerUser(t *testing.T, email string, role domain.Role) (*d
 	t.Helper()
 	u, err := e.store.CreateUser(context.Background(), store.CreateUserInput{
 		Email: email, PasswordHash: e.pwHash, FullName: "Rider " + email,
-		Role: role, MaxSeatsPerBooking: 4,
+		Role: role, MaxSeatsPerBooking: 6,
 	})
 	if err != nil {
 		t.Fatalf("create user %s: %v", email, err)
@@ -776,5 +776,127 @@ func TestReconcilerRedisRecoverySecurityAndMetrics(t *testing.T) {
 	lastWaitingIdx := strings.LastIndex(mText, "pq_queue_waiting{")
 	if wTypeIdx < 0 || aTypeIdx < 0 || lastWaitingIdx > aTypeIdx {
 		t.Fatalf("invalid or interleaved Prometheus queue metric families:\n%s", mText)
+	}
+}
+
+
+func TestSixSeatsRepeatBookingAndPostSaleCancellationRefund(t *testing.T) {
+	env := setupTestEnv(t)
+	ctx := context.Background()
+	trip := env.createTripWithSeats(t, 8, 120, 6)
+
+	u1, tok1 := env.registerUser(t, "family@test.dev", domain.RoleUser)
+	_, tok2 := env.registerUser(t, "waiter@test.dev", domain.RoleUser)
+
+	// 1. Rider 1 books 6 seats at once with passenger details & boarding/dropping points.
+	jCode, jRaw := env.doJSON(t, http.MethodPost, "/api/v1/trips/"+trip.ID+"/queue/join", tok1, map[string]any{
+		"seat_count":     6,
+		"boarding_point": "Kempegowda Bus Stand (Majestic)",
+		"dropping_point": "Koyambedu CMBT",
+		"passengers": []map[string]any{
+			{"name": "Rahul Razz", "age": 22, "gender": "M"},
+			{"name": "Om Anand", "age": 22, "gender": "M"},
+		},
+	}, nil)
+	if jCode != http.StatusOK {
+		t.Fatalf("6-seat join failed (%d): %s", jCode, string(jRaw))
+	}
+	var joinResp struct {
+		Queue booking.QueueStatus `json:"queue"`
+	}
+	_ = json.Unmarshal(jRaw, &joinResp)
+	if joinResp.Queue.SeatCount != 6 || joinResp.Queue.AmountPaise != 600_00 {
+		t.Fatalf("expected upfront 6-seat fare 60000 while WAITING, got seats=%d amount=%d",
+			joinResp.Queue.SeatCount, joinResp.Queue.AmountPaise)
+	}
+
+	_ = env.svc.PromoteTrip(ctx, trip.ID)
+	b1, err := env.store.ActiveBookingForUser(ctx, trip.ID, u1.ID)
+	if err != nil || b1.State != domain.BookingSeatHeld || b1.SeatCount != 6 || b1.AmountPaise != 600_00 {
+		t.Fatalf("expected 6-seat SEAT_HELD with 60000 paise, got %+v (err=%v)", b1, err)
+	}
+
+	// Pay for Booking #1.
+	_, payRaw1 := env.doJSON(t, http.MethodPost, "/api/v1/bookings/"+b1.ID+"/pay", tok1, nil,
+		map[string]string{"Idempotency-Key": b1.IdempotencyKey})
+	var sess1 booking.CheckoutSession
+	_ = json.Unmarshal(payRaw1, &sess1)
+	env.sendWebhook(t, "evt_fam_1", "payment.captured", sess1.Payment.GatewayOrderID, "pay_fam_1", 600_00, env.cfg.MockWebhookSecret)
+
+	// Verify /queue/me after CONFIRMED NEVER returns 0 amount_paise and includes confirmed_bookings!
+	_, qMeRaw := env.doJSON(t, http.MethodGet, "/api/v1/trips/"+trip.ID+"/queue/me", tok1, nil, nil)
+	var qMeResp struct {
+		Queue booking.QueueStatus `json:"queue"`
+	}
+	_ = json.Unmarshal(qMeRaw, &qMeResp)
+	if qMeResp.Queue.State != domain.BookingConfirmed || qMeResp.Queue.AmountPaise != 600_00 || len(qMeResp.Queue.ConfirmedBookings) != 1 {
+		t.Fatalf("expected CONFIRMED queue status with 60000 paise, got %+v", qMeResp.Queue)
+	}
+
+	// 2. Repeat booking: Rider 1 books the remaining 2 seats on the SAME bus -> sells out bus (COMPLETE)!
+	rCode, rRaw := env.doJSON(t, http.MethodPost, "/api/v1/trips/"+trip.ID+"/queue/join", tok1, map[string]any{"seat_count": 2}, nil)
+	if rCode != http.StatusOK {
+		t.Fatalf("repeat booking join failed (%d): %s", rCode, string(rRaw))
+	}
+	_ = env.svc.PromoteTrip(ctx, trip.ID)
+	b2, err := env.store.ActiveBookingForUser(ctx, trip.ID, u1.ID)
+	if err != nil || b2.SeatCount != 2 {
+		t.Fatalf("expected 2-seat repeat hold, got %+v (err=%v)", b2, err)
+	}
+	_, payRaw2 := env.doJSON(t, http.MethodPost, "/api/v1/bookings/"+b2.ID+"/pay", tok1, nil,
+		map[string]string{"Idempotency-Key": b2.IdempotencyKey})
+	var sess2 booking.CheckoutSession
+	_ = json.Unmarshal(payRaw2, &sess2)
+	env.sendWebhook(t, "evt_fam_2", "payment.captured", sess2.Payment.GatewayOrderID, "pay_fam_2", 200_00, env.cfg.MockWebhookSecret)
+
+	tripSoldOut, _ := env.store.GetTrip(ctx, trip.ID)
+	if tripSoldOut.Status != domain.TripComplete || tripSoldOut.SoldSeats != 8 {
+		t.Fatalf("expected COMPLETE trip with 8 sold seats, got %+v", tripSoldOut)
+	}
+
+	// 3. Partial seat cancellation on Booking #1 (cancel 2 of the 6 seats).
+	seats1, _ := env.store.LiveBookingSeats(ctx, b1.ID)
+	cancelIDs := []string{seats1[0].SeatID, seats1[1].SeatID}
+	cCode, cRaw := env.doJSON(t, http.MethodPost, "/api/v1/bookings/"+b1.ID+"/cancel", tok1, map[string]any{
+		"seat_ids": cancelIDs,
+		"reason":   "Two friends dropped out",
+	}, nil)
+	if cCode != http.StatusOK {
+		t.Fatalf("partial cancel failed (%d): %s", cCode, string(cRaw))
+	}
+	var partialView bookingView
+	_ = json.Unmarshal(cRaw, &partialView)
+	if partialView.Booking.State != domain.BookingConfirmed || partialView.Booking.SeatCount != 4 || partialView.Booking.AmountPaise != 400_00 {
+		t.Fatalf("expected 4 remaining CONFIRMED seats at 40000 paise, got %+v", partialView.Booking)
+	}
+	if partialView.Refund == nil || partialView.Refund.Status != "PROCESSED" {
+		t.Fatalf("expected PROCESSED partial refund, got %+v", partialView.Refund)
+	}
+
+	// Trip must have automatically reopened COMPLETE -> OPEN, allowing Rider 2 to book the 2 freed seats!
+	tripReopened, _ := env.store.GetTrip(ctx, trip.ID)
+	if tripReopened.Status != domain.TripOpen || tripReopened.AvailableSeats != 2 {
+		t.Fatalf("expected trip reopened to OPEN with 2 available seats, got %+v", tripReopened)
+	}
+	wCode, _ := env.doJSON(t, http.MethodPost, "/api/v1/trips/"+trip.ID+"/queue/join", tok2, map[string]any{"seat_count": 2}, nil)
+	if wCode != http.StatusOK {
+		t.Fatalf("expected Rider 2 to join reopened bus, got %d", wCode)
+	}
+	_ = env.svc.PromoteTrip(ctx, trip.ID)
+
+	// 4. Full cancellation of Booking #2 -> state CANCELLED, historical seats preserved in AllSeats, amount non-zero!
+	fCode, fRaw := env.doJSON(t, http.MethodPost, "/api/v1/bookings/"+b2.ID+"/cancel", tok1, map[string]any{
+		"reason": "Change of plans",
+	}, nil)
+	if fCode != http.StatusOK {
+		t.Fatalf("full cancel failed (%d): %s", fCode, string(fRaw))
+	}
+	var fullCancelView bookingView
+	_ = json.Unmarshal(fRaw, &fullCancelView)
+	if fullCancelView.Booking.State != domain.BookingCancelled || fullCancelView.Booking.AmountPaise != 200_00 {
+		t.Fatalf("expected CANCELLED booking preserving 20000 paise, got %+v", fullCancelView.Booking)
+	}
+	if len(fullCancelView.AllSeats) != 2 {
+		t.Fatalf("expected historical seats preserved in AllSeats, got %+v", fullCancelView.AllSeats)
 	}
 }

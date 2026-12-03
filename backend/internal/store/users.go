@@ -24,7 +24,7 @@ func (s *Store) CreateUser(ctx context.Context, in CreateUserInput) (*domain.Use
 		in.Role = domain.RoleUser
 	}
 	if in.MaxSeatsPerBooking <= 0 {
-		in.MaxSeatsPerBooking = 4
+		in.MaxSeatsPerBooking = 6
 	}
 	const q = `
 		INSERT INTO users (email, password_hash, full_name, phone, role, max_seats_per_booking)

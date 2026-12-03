@@ -241,7 +241,8 @@ func (s *Store) ApplyPaymentSuccess(ctx context.Context, in PaymentSuccessInput)
 			if _, err := tx.Exec(ctx, `
 				INSERT INTO refunds (booking_id, payment_id, gateway, amount_paise, reason, status)
 				VALUES ($1, $2, $3, $4, $5, 'PENDING')
-				ON CONFLICT (booking_id) DO UPDATE SET payment_id = EXCLUDED.payment_id
+				ON CONFLICT (booking_id) WHERE reason = 'payment captured after the seat hold expired'
+				DO UPDATE SET payment_id = EXCLUDED.payment_id
 				WHERE refunds.payment_id = ''`,
 				bookingID, in.GatewayPaymentID, gateway, txAmount, reason); err != nil {
 				return err
@@ -523,17 +524,23 @@ func (s *Store) MarkRefundProcessed(ctx context.Context, id, gatewayRefundID, st
 			return err
 		}
 		if status == "PROCESSED" {
-			if _, err := tx.Exec(ctx, `
-				UPDATE payment_transactions
-				SET status = 'REFUNDED', updated_at = now()
-				WHERE booking_id = $1 AND status = 'SUCCESS'`, bookingID); err != nil {
-				return err
+			var bookingState, userID, tripID string
+			_ = tx.QueryRow(ctx, `SELECT state, user_id, trip_id FROM bookings WHERE id = $1`, bookingID).
+				Scan(&bookingState, &userID, &tripID)
+			// Only flip the whole payment transaction to REFUNDED when the booking is no longer CONFIRMED
+			// (e.g. full cancellation or late capture); partial seat cancellations keep remaining seats CONFIRMED.
+			if bookingState != string(domain.BookingConfirmed) {
+				if _, err := tx.Exec(ctx, `
+					UPDATE payment_transactions
+					SET status = 'REFUNDED', updated_at = now()
+					WHERE booking_id = $1 AND status = 'SUCCESS'`, bookingID); err != nil {
+					return err
+				}
 			}
-			var userID, tripID string
-			if err := tx.QueryRow(ctx, `SELECT user_id, trip_id FROM bookings WHERE id = $1`, bookingID).
-				Scan(&userID, &tripID); err == nil {
+			if userID != "" {
 				_ = notify(ctx, tx, userID, tripID, "refund_processed",
-					"Refund processed", "Your automatic refund has been processed by the payment gateway.")
+					"Refund processed",
+					fmt.Sprintf("Your refund of ₹%.2f (ref %s) has been processed to your original payment method.", float64(amountPaise)/100.0, gatewayRefundID))
 				_ = emit(ctx, tx, "payment.refunded", bookingID, map[string]any{
 					"booking_id": bookingID, "user_id": userID, "trip_id": tripID,
 					"gateway_refund_id": gatewayRefundID, "amount_paise": amountPaise,
@@ -549,10 +556,32 @@ func (s *Store) CreateRefund(ctx context.Context, bookingID, paymentID, gateway 
 	err := s.Pool.QueryRow(ctx, `
 		INSERT INTO refunds (booking_id, payment_id, gateway, amount_paise, reason, status)
 		VALUES ($1, $2, $3, $4, $5, 'PENDING')
-		ON CONFLICT (booking_id) DO UPDATE SET payment_id = EXCLUDED.payment_id
 		RETURNING id`,
 		bookingID, paymentID, gateway, amount, reason).Scan(&id)
 	return id, err
+}
+
+func (s *Store) ListRefundsByBookingID(ctx context.Context, bookingID string) ([]Refund, error) {
+	if !validUUID(bookingID) {
+		return nil, nil
+	}
+	rows, err := s.Pool.Query(ctx, `
+		SELECT id, booking_id, payment_id, gateway, gateway_refund_id, amount_paise, reason, status, created_at
+		FROM refunds WHERE booking_id = $1 ORDER BY created_at DESC`, bookingID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Refund
+	for rows.Next() {
+		var r Refund
+		if err := rows.Scan(&r.ID, &r.BookingID, &r.PaymentID, &r.Gateway, &r.GatewayRefundID,
+			&r.AmountPaise, &r.Reason, &r.Status, &r.CreatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
 }
 
 func (s *Store) RefundByBookingID(ctx context.Context, bookingID string) (*Refund, error) {

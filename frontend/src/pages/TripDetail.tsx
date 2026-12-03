@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { CheckoutModal } from "../components/CheckoutModal";
 import { SeatMap } from "../components/SeatMap";
@@ -10,6 +10,7 @@ import {
   ClockIcon,
   LockIcon,
   SeatIcon,
+  TicketIcon,
   UsersIcon,
 } from "../components/Icons";
 import { api, ApiError } from "../lib/api";
@@ -29,18 +30,18 @@ import {
   tripLabel,
   waitTime,
 } from "../lib/format";
-import type { BookingState, QueueStatus, Seat, Trip } from "../lib/types";
+import type { BookingState, Passenger, QueueStatus, Seat, Trip } from "../lib/types";
 
 function terminalMessage(state: BookingState | ""): string {
   switch (state) {
     case "FAILED":
-      return "The payment was declined or abandoned, so the seats were released and the next rider in line was promoted. You can join the queue again at the back of the line.";
+      return "The payment was declined or abandoned, so the seats were released and the next rider in line was promoted. You can select seats and rejoin below.";
     case "EXPIRED":
       return "The hold expired before payment completed. The seats went back into inventory and the next rider was promoted.";
     case "SOLD_OUT":
-      return "Every seat on this departure has been paid for. This sale is complete.";
+      return "Every seat on this departure has been paid for. If a rider cancels before departure, seats reopen automatically.";
     case "CANCELLED":
-      return "You left the queue, so your seats were released.";
+      return "Your previous booking or queue slot was cancelled and the seats were released.";
     default:
       return "";
   }
@@ -56,6 +57,9 @@ export function TripPage() {
   const [seats, setSeats] = useState<Seat[]>([]);
   const [queue, setQueue] = useState<QueueStatus | null>(null);
   const [selected, setSelected] = useState<string[]>([]);
+  const [boardingPoint, setBoardingPoint] = useState("");
+  const [droppingPoint, setDroppingPoint] = useState("");
+  const [passengers, setPassengers] = useState<Passenger[]>([]);
   const [loading, setLoading] = useState(true);
   const [notFound, setNotFound] = useState(false);
   const [joining, setJoining] = useState(false);
@@ -85,7 +89,7 @@ export function TripPage() {
       const res = await api.queueMe(id);
       setQueue(res.queue);
     } catch {
-      /* the stream and polling will retry */
+      /* stream & polling retry */
     }
   }, [id, token]);
 
@@ -96,6 +100,16 @@ export function TripPage() {
   useEffect(() => {
     if (ready) void loadQueue();
   }, [ready, loadQueue]);
+
+  useEffect(() => {
+    if (!trip) return;
+    if (!boardingPoint && trip.boarding_points && trip.boarding_points.length > 0) {
+      setBoardingPoint(trip.boarding_points[0]);
+    }
+    if (!droppingPoint && trip.dropping_points && trip.dropping_points.length > 0) {
+      setDroppingPoint(trip.dropping_points[0]);
+    }
+  }, [trip, boardingPoint, droppingPoint]);
 
   useTripStream(id, token, {
     onQueue: (next) => setQueue(next),
@@ -116,10 +130,33 @@ export function TripPage() {
     return () => window.clearInterval(timer);
   }, [queue?.hold_expires_at]);
 
+  const selectedSeats = useMemo(
+    () => seats.filter((seat) => selected.includes(seat.id)),
+    [seats, selected],
+  );
+
+  // Keep passenger rows synced with selected seat count, preserving typed names/ages.
+  useEffect(() => {
+    const count = selectedSeats.length;
+    setPassengers((prev) => {
+      const next: Passenger[] = [];
+      for (let i = 0; i < count; i++) {
+        const existing = prev[i];
+        next.push({
+          name: existing?.name ?? (i === 0 && user?.full_name ? user.full_name : ""),
+          age: existing?.age ?? undefined,
+          gender: existing?.gender ?? "",
+          seat_label: selectedSeats[i]?.label,
+        });
+      }
+      return next;
+    });
+  }, [selectedSeats, user?.full_name]);
+
   const onSettled = useCallback(
     (next: BookingState) => {
       setCheckoutOpen(false);
-      if (next === "CONFIRMED") push("Payment confirmed. Your e-ticket is ready.", "success");
+      if (next === "CONFIRMED") push("Payment confirmed! Your e-ticket & PNR are ready.", "success");
       else if (next === "FAILED")
         push("Payment failed. The seats were released and the next rider was promoted.", "error");
       else if (next === "EXPIRED") push("The hold expired before the payment completed.", "error");
@@ -129,19 +166,52 @@ export function TripPage() {
     [loadQueue, loadTrip, push],
   );
 
-  const maxSeats = Math.min(trip?.max_seats_per_user ?? 4, user?.max_seats_per_booking ?? 4);
+  const perBookingLimit = Math.min(trip?.max_seats_per_user ?? 6, user?.max_seats_per_booking ?? 6);
+  const maxSeats =
+    queue?.remaining_allowance !== undefined
+      ? Math.min(perBookingLimit, queue.remaining_allowance)
+      : perBookingLimit;
+
   const state: BookingState | "" = queue?.state ?? "";
   const waiting = state === "WAITING" || state === "QUEUED";
   const holding = state === "SEAT_HELD" || state === "PAYMENT_PENDING";
-  const confirmed = state === "CONFIRMED";
+  const confirmedBookings = queue?.confirmed_bookings ?? [];
+  const hasConfirmed = confirmedBookings.length > 0;
   const terminal =
-    state === "FAILED" || state === "EXPIRED" || state === "SOLD_OUT" || state === "CANCELLED";
-  const active = waiting || holding || confirmed;
-  const canPick = !active;
+    !hasConfirmed &&
+    (state === "FAILED" || state === "EXPIRED" || state === "SOLD_OUT" || state === "CANCELLED");
 
-  const selectedSeats = seats.filter((seat) => selected.includes(seat.id));
-  const total = selectedSeats.reduce((sum, seat) => sum + seat.fare_paise, 0);
+  const soldOut = trip?.status === "COMPLETE" || trip?.status === "CLOSED";
+  const activeInQueue = waiting || holding;
+  const canPick = !activeInQueue && !soldOut && maxSeats > 0;
+
+  const selectedTotal = selectedSeats.reduce((sum, seat) => sum + seat.fare_paise, 0);
+  const confirmedTotal = confirmedBookings.reduce((sum, b) => sum + b.amount_paise, 0);
   const heldSeats = queue?.seats ?? [];
+
+  // Never show ₹0 after a successful payment or while waiting in the queue!
+  let fareEyebrow = "Your fare";
+  let displayedFare = selectedTotal;
+  let showSelectHint = false;
+  if (holding) {
+    fareEyebrow = "Total payable";
+    displayedFare = queue?.amount_paise ?? 0;
+  } else if (waiting) {
+    fareEyebrow = "Estimated fare";
+    displayedFare = queue?.amount_paise || (queue?.seat_count ?? 1) * (trip?.base_fare_paise ?? 0);
+  } else if (selectedSeats.length > 0) {
+    fareEyebrow = hasConfirmed ? "New booking fare" : "Total payable";
+    displayedFare = selectedTotal;
+  } else if (hasConfirmed) {
+    fareEyebrow = "Fare paid";
+    displayedFare = confirmedTotal || (queue?.amount_paise ?? 0);
+  } else {
+    showSelectHint = true;
+  }
+
+  const gstIncludedPaise = Math.floor((selectedTotal * 5) / 105);
+  const baseSelectedPaise = selectedTotal - gstIncludedPaise;
+
   const holdPercent =
     trip && trip.hold_ttl_seconds > 0
       ? Math.max(0, Math.min(100, (remaining / trip.hold_ttl_seconds) * 100))
@@ -157,11 +227,15 @@ export function TripPage() {
     setSelected((previous) => {
       if (previous.includes(seat.id)) return previous.filter((value) => value !== seat.id);
       if (previous.length >= maxSeats) {
-        push(`You can select up to ${maxSeats} seats on this departure.`, "error");
+        push(`You can select up to ${maxSeats} seats in this booking.`, "error");
         return previous;
       }
       return [...previous, seat.id];
     });
+  };
+
+  const updatePassenger = (idx: number, patch: Partial<Passenger>) => {
+    setPassengers((prev) => prev.map((p, i) => (i === idx ? { ...p, ...patch } : p)));
   };
 
   const join = async () => {
@@ -172,13 +246,23 @@ export function TripPage() {
     setJoining(true);
     setError("");
     try {
-      const res = await api.joinQueue(id, selected, Math.max(1, selected.length));
+      const preparedPassengers = passengers.map((p, i) => ({
+        name: p.name.trim() || (i === 0 ? user.full_name : `Passenger ${i + 1}`),
+        age: p.age && p.age > 0 ? p.age : undefined,
+        gender: p.gender || undefined,
+        seat_label: selectedSeats[i]?.label,
+      }));
+      const res = await api.joinQueue(id, selected, Math.max(1, selected.length), {
+        boarding_point: boardingPoint || undefined,
+        dropping_point: droppingPoint || undefined,
+        passengers: preparedPassengers.length > 0 ? preparedPassengers : undefined,
+      });
       setQueue(res.queue);
       setSelected([]);
       push(
         res.queue.state === "SEAT_HELD"
-          ? "Seats held. Complete the payment before the hold timer ends."
-          : "You are in line. We will keep your place.",
+          ? "Seats held! Complete payment before the countdown ends."
+          : "You are in the queue. Your arrival timestamp is locked.",
         "success",
       );
       void loadTrip();
@@ -194,7 +278,7 @@ export function TripPage() {
     if (!window.confirm("Leave the queue and release any seats held for you?")) return;
     try {
       await api.leaveQueue(id);
-      push("You left the queue.", "info");
+      push("You left the queue and released your hold.", "info");
       setSelected([]);
       await loadQueue();
       await loadTrip();
@@ -225,13 +309,22 @@ export function TripPage() {
     );
   }
 
-  const soldOut = trip.status === "COMPLETE" || trip.status === "CLOSED";
   const statusBadge =
     trip.status === "OPEN" ? "badge-success" : trip.status === "COMPLETE" ? "badge-danger" : "badge-neutral";
+  const panelBadgeState: BookingState | "" = activeInQueue
+    ? state
+    : selectedSeats.length > 0
+      ? ""
+      : hasConfirmed
+        ? "CONFIRMED"
+        : state;
 
   return (
     <div className="container page trip-page">
-      <Link to={`/trips?from=${encodeURIComponent(trip.origin_city)}&to=${encodeURIComponent(trip.destination_city)}`} className="back-link">
+      <Link
+        to={`/trips?from=${encodeURIComponent(trip.origin_city)}&to=${encodeURIComponent(trip.destination_city)}`}
+        className="back-link"
+      >
         <ArrowLeftIcon size={16} /> All departures
       </Link>
 
@@ -242,7 +335,8 @@ export function TripPage() {
             {trip.origin_city} <ArrowRightIcon size={22} /> {trip.destination_city}
           </h1>
           <p className="muted">
-            {trip.operator_name} · {trip.bus_name} · {busTypeLabel(trip.bus_type)} · {trip.distance_km} km
+            {trip.operator_name} · {trip.bus_name} · {busTypeLabel(trip.bus_type)}
+            {trip.bus_registration ? ` · ${trip.bus_registration}` : ""} · {trip.distance_km} km
           </p>
         </div>
         <div className="trip-header-meta">
@@ -260,9 +354,10 @@ export function TripPage() {
         <section className="card seat-section">
           <div className="card-head">
             <div>
-              <h2>{canPick ? "Choose your seats" : "Seat map"}</h2>
+              <h2>{canPick ? (hasConfirmed ? "Book additional seats" : "Choose your seats") : "Seat map"}</h2>
               <p className="muted small">
-                Hover a seat for its fare. Held seats are mid-checkout; sold seats are gone for good.
+                Up to {perBookingLimit} seats per booking. Held seats are mid-checkout; your confirmed seats are
+                highlighted in green.
               </p>
             </div>
             <div className="seat-stats">
@@ -281,17 +376,19 @@ export function TripPage() {
           <SeatMap
             seats={seats}
             selected={selected}
+            ownedIds={queue?.your_seat_ids ?? []}
+            requestedIds={waiting ? queue?.requested_seat_ids ?? [] : []}
             onToggle={toggleSeat}
             maxSelectable={maxSeats}
-            disabled={!canPick || soldOut}
+            disabled={!canPick}
           />
 
           <div className="seat-section-foot">
             <span>
-              <SeatIcon size={15} /> Maximum {maxSeats} seats per rider
+              <SeatIcon size={15} /> Up to {perBookingLimit} seats per booking ({perBookingLimit * 2} max per rider)
             </span>
             <span>
-              <LockIcon size={15} /> Seats are compare-and-set locked in PostgreSQL
+              <LockIcon size={15} /> Compare-and-set locked in PostgreSQL · Free cancellation slabs before departure
             </span>
           </div>
         </section>
@@ -300,43 +397,32 @@ export function TripPage() {
           <div className="panel-card">
             <div className="panel-head">
               <div>
-                <span className="eyebrow">Your fare</span>
+                <span className="eyebrow">{fareEyebrow}</span>
                 <div className="price">
-                  {money(holding ? queue?.amount_paise ?? 0 : total)}
-                  {!holding && selected.length === 0 ? <span>select seats</span> : null}
+                  {money(displayedFare)}
+                  {showSelectHint ? <span>select seats</span> : null}
                 </div>
               </div>
               <span
                 className={`badge ${
-                  holding ? "badge-warn" : confirmed ? "badge-success" : active ? "badge-info" : "badge-neutral"
+                  holding
+                    ? "badge-warn"
+                    : panelBadgeState === "CONFIRMED"
+                      ? "badge-success"
+                      : activeInQueue
+                        ? "badge-info"
+                        : "badge-neutral"
                 }`}
               >
-                {bookingLabel(state)}
+                {selectedSeats.length > 0 && !activeInQueue
+                  ? `${selectedSeats.length} selected`
+                  : bookingLabel(panelBadgeState)}
               </span>
             </div>
 
             {error ? <div className="form-error">{error}</div> : null}
 
-            {confirmed ? (
-              <div className="state-block">
-                <div className="state-icon success">
-                  <CheckIcon size={22} />
-                </div>
-                <h3>Seats confirmed</h3>
-                <p className="muted small">Your e-ticket has the PNR and boarding details.</p>
-                <div className="seat-chips">
-                  {heldSeats.map((seat) => (
-                    <span key={seat.seat_id} className="seat-chip">
-                      {seat.label}
-                      <em>{money(seat.fare_paise)}</em>
-                    </span>
-                  ))}
-                </div>
-                <Link to={`/bookings/${queue?.booking_id ?? ""}`} className="btn btn-primary btn-block">
-                  View e-ticket <ArrowRightIcon size={16} />
-                </Link>
-              </div>
-            ) : holding ? (
+            {holding ? (
               <div className="state-block">
                 <div className="hold-timer">
                   <span className="eyebrow">Payment window</span>
@@ -356,12 +442,15 @@ export function TripPage() {
                   ))}
                 </div>
                 <div className="fare-line">
-                  <span>{heldSeats.length} seat{heldSeats.length === 1 ? "" : "s"} held</span>
+                  <span>
+                    {heldSeats.length} seat{heldSeats.length === 1 ? "" : "s"} held (incl. 5% GST)
+                  </span>
                   <strong>{money(queue?.amount_paise ?? 0)}</strong>
                 </div>
                 {queue?.request_timestamp && queue?.lb_timestamp_ns ? (
                   <p className="muted small">
-                    LB NTP stamp: {new Date(queue.request_timestamp).toISOString().replace("T", " ").replace("Z", " UTC")}
+                    LB NTP stamp:{" "}
+                    {new Date(queue.request_timestamp).toISOString().replace("T", " ").replace("Z", " UTC")}
                   </p>
                 ) : null}
                 {remaining > 0 ? (
@@ -382,11 +471,13 @@ export function TripPage() {
                   {queue && queue.position > 0 ? `#${queue.position}` : "Queued"}
                 </div>
                 <p className="muted small">
-                  {queue?.waiting_ahead ?? 0} riders ahead · {queue?.waiting_total ?? 0} in line
+                  {queue?.waiting_ahead ?? 0} riders ahead · {queue?.waiting_total ?? 0} in line ·{" "}
+                  {queue?.seat_count ?? 1} seat{(queue?.seat_count ?? 1) === 1 ? "" : "s"} requested
                 </p>
                 {queue?.request_timestamp && queue?.lb_timestamp_ns ? (
                   <p className="muted small">
-                    LB NTP stamp: {new Date(queue.request_timestamp).toISOString().replace("T", " ").replace("Z", " UTC")}
+                    LB NTP stamp:{" "}
+                    {new Date(queue.request_timestamp).toISOString().replace("T", " ").replace("Z", " UTC")}
                   </p>
                 ) : null}
                 {trip.status === "SCHEDULED" ? (
@@ -413,91 +504,202 @@ export function TripPage() {
                   </div>
                 </div>
                 <p className="muted small">
-                  You are promoted automatically when a held seat is released. Keep this page open — the
-                  position updates live.
+                  You are promoted automatically when a held seat expires, declines, or cancels. Keep this page
+                  open — your position updates live.
                 </p>
                 <button type="button" className="btn btn-ghost btn-block" onClick={() => void leave()}>
                   Leave queue
                 </button>
               </div>
-            ) : terminal ? (
-              <div className="state-block">
-                <div className="state-icon warn">
-                  <AlertIcon size={22} />
-                </div>
-                <h3>{bookingLabel(state)}</h3>
-                <p className="muted small">{terminalMessage(state)}</p>
-                {state !== "SOLD_OUT" && selectedSeats.length > 0 ? (
-                  <div className="seat-chips">
-                    {selectedSeats.map((seat) => (
-                      <span key={seat.id} className="seat-chip">
-                        {seat.label}
-                        <em>{money(seat.fare_paise)}</em>
-                      </span>
-                    ))}
-                  </div>
-                ) : null}
-                {state !== "SOLD_OUT" && !soldOut ? (
-                  <button type="button" className="btn btn-primary btn-block" onClick={() => void join()} disabled={joining}>
-                    {joining
-                      ? "Joining…"
-                      : selectedSeats.length > 0
-                        ? `Rejoin queue · ${selectedSeats.length} seat${selectedSeats.length === 1 ? "" : "s"}`
-                        : "Rejoin the queue"}
-                  </button>
-                ) : null}
-                {queue?.booking_id ? (
-                  <Link to={`/bookings/${queue.booking_id}`} className="link-btn centered">
-                    View booking details
-                  </Link>
-                ) : null}
-                <Link to="/trips" className="link-btn centered">
-                  Browse other departures
-                </Link>
-              </div>
             ) : (
               <div className="state-block">
-                {selectedSeats.length === 0 ? (
-                  <p className="muted">
-                    Pick up to {maxSeats} seats on the map. If someone takes them while you wait, we hold the
-                    best available seats instead.
-                  </p>
-                ) : (
-                  <div className="seat-chips">
-                    {selectedSeats.map((seat) => (
-                      <span key={seat.id} className="seat-chip">
-                        {seat.label}
-                        <em>{money(seat.fare_paise)}</em>
+                {hasConfirmed ? (
+                  <div className="confirmed-summary-box">
+                    <div className="confirmed-summary-head">
+                      <span className="state-icon sm success">
+                        <CheckIcon size={16} />
                       </span>
+                      <div>
+                        <strong>
+                          {confirmedBookings.length} confirmed ticket{confirmedBookings.length === 1 ? "" : "s"}
+                        </strong>
+                        <span className="muted small block">Paid {money(confirmedTotal)}</span>
+                      </div>
+                    </div>
+                    {confirmedBookings.map((cb) => (
+                      <div key={cb.booking_id} className="confirmed-ticket-mini">
+                        <div className="seat-chips">
+                          {cb.seats.map((s) => (
+                            <span key={s.seat_id} className="seat-chip">
+                              {s.label}
+                              <em>{money(s.fare_paise)}</em>
+                            </span>
+                          ))}
+                        </div>
+                        <div className="confirmed-ticket-links">
+                          <span className="muted small">{money(cb.amount_paise)} paid</span>
+                          <Link to={`/bookings/${cb.booking_id}`} className="text-link">
+                            <TicketIcon size={14} /> E-ticket &amp; Cancel <ArrowRightIcon size={13} />
+                          </Link>
+                        </div>
+                      </div>
                     ))}
                   </div>
-                )}
-                <div className="fare-lines">
-                  <div>
-                    <span>Seats</span>
-                    <span>{selected.length || "Any"}</span>
+                ) : null}
+
+                {terminal && selectedSeats.length === 0 ? (
+                  <div className="terminal-banner">
+                    <AlertIcon size={16} />
+                    <div>
+                      <strong>{bookingLabel(state)}</strong>
+                      <p className="muted small">{terminalMessage(state)}</p>
+                      {queue?.booking_id ? (
+                        <Link to={`/bookings/${queue.booking_id}`} className="link-btn">
+                          View booking record
+                        </Link>
+                      ) : null}
+                    </div>
                   </div>
-                  <div>
-                    <span>Fare</span>
-                    <strong>{money(total)}</strong>
-                  </div>
-                </div>
+                ) : null}
+
                 {soldOut ? (
-                  <div className="form-error">This sale is closed. Try another departure.</div>
+                  <div className="form-error">
+                    Every seat on this departure is currently sold out. Try another departure or check back for
+                    cancellations.
+                  </div>
+                ) : maxSeats <= 0 ? (
+                  <p className="muted small">
+                    You have reached the per-rider maximum ({perBookingLimit * 2} seats) on this departure.
+                  </p>
                 ) : (
-                  <button type="button" className="btn btn-primary btn-block" onClick={() => void join()} disabled={joining}>
-                    {joining
-                      ? "Joining…"
-                      : trip.status === "SCHEDULED"
-                        ? "Join waiting room"
-                        : selected.length > 0
-                          ? `Join queue · ${selected.length} seat${selected.length === 1 ? "" : "s"}`
-                          : "Join queue · any seat"}
-                  </button>
+                  <>
+                    {selectedSeats.length === 0 ? (
+                      <p className="muted small">
+                        {hasConfirmed
+                          ? `Travelling with more people? Pick up to ${maxSeats} additional seat${
+                              maxSeats === 1 ? "" : "s"
+                            } on the map to create another booking.`
+                          : `Pick up to ${maxSeats} seats on the map. If someone takes them while you wait in a surge, we hold the best available seats automatically.`}
+                      </p>
+                    ) : (
+                      <>
+                        <div className="seat-chips">
+                          {selectedSeats.map((seat) => (
+                            <span key={seat.id} className="seat-chip">
+                              {seat.label}
+                              <em>{money(seat.fare_paise)}</em>
+                            </span>
+                          ))}
+                        </div>
+
+                        {trip.boarding_points && trip.boarding_points.length > 0 ? (
+                          <div className="stops-grid">
+                            <label className="field compact-field">
+                              <span>Boarding point</span>
+                              <select
+                                value={boardingPoint}
+                                onChange={(e) => setBoardingPoint(e.target.value)}
+                              >
+                                {trip.boarding_points.map((bp) => (
+                                  <option key={bp} value={bp}>
+                                    {bp}
+                                  </option>
+                                ))}
+                              </select>
+                            </label>
+                            <label className="field compact-field">
+                              <span>Dropping point</span>
+                              <select
+                                value={droppingPoint}
+                                onChange={(e) => setDroppingPoint(e.target.value)}
+                              >
+                                {(trip.dropping_points ?? []).map((dp) => (
+                                  <option key={dp} value={dp}>
+                                    {dp}
+                                  </option>
+                                ))}
+                              </select>
+                            </label>
+                          </div>
+                        ) : null}
+
+                        <div className="passenger-box">
+                          <span className="eyebrow">Passenger details</span>
+                          {selectedSeats.map((seat, idx) => (
+                            <div key={seat.id} className="passenger-row">
+                              <span className="passenger-seat-tag">{seat.label}</span>
+                              <input
+                                type="text"
+                                placeholder={`Passenger ${idx + 1} name`}
+                                value={passengers[idx]?.name ?? ""}
+                                onChange={(e) => updatePassenger(idx, { name: e.target.value })}
+                              />
+                              <input
+                                type="number"
+                                className="age-input"
+                                min={1}
+                                max={110}
+                                placeholder="Age"
+                                value={passengers[idx]?.age ?? ""}
+                                onChange={(e) =>
+                                  updatePassenger(idx, {
+                                    age: e.target.value ? Number(e.target.value) : undefined,
+                                  })
+                                }
+                              />
+                              <select
+                                className="gender-select"
+                                value={passengers[idx]?.gender ?? ""}
+                                onChange={(e) => updatePassenger(idx, { gender: e.target.value })}
+                              >
+                                <option value="">Gender</option>
+                                <option value="M">M</option>
+                                <option value="F">F</option>
+                                <option value="O">O</option>
+                              </select>
+                            </div>
+                          ))}
+                        </div>
+
+                        <div className="fare-lines">
+                          <div>
+                            <span>Base fare ({selectedSeats.length} seat{selectedSeats.length === 1 ? "" : "s"})</span>
+                            <span>{money(baseSelectedPaise)}</span>
+                          </div>
+                          <div>
+                            <span>GST (5% incl.)</span>
+                            <span>{money(gstIncludedPaise)}</span>
+                          </div>
+                          <div>
+                            <span>Total payable</span>
+                            <strong>{money(selectedTotal)}</strong>
+                          </div>
+                        </div>
+                      </>
+                    )}
+
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-block"
+                      onClick={() => void join()}
+                      disabled={joining}
+                    >
+                      {joining
+                        ? "Reserving…"
+                        : trip.status === "SCHEDULED"
+                          ? "Join waiting room"
+                          : selectedSeats.length > 0
+                            ? `Continue · ${selectedSeats.length} seat${selectedSeats.length === 1 ? "" : "s"} (${money(selectedTotal)})`
+                            : hasConfirmed
+                              ? "Quick-book 1 more seat"
+                              : `Join queue · 1 seat (${money(trip.base_fare_paise)})`}
+                    </button>
+                  </>
                 )}
+
                 <p className="muted small">
-                  <UsersIcon size={13} /> One active place per rider. Strict order by arrival — no priority
-                  lanes.
+                  <UsersIcon size={13} /> One active queue slot at a time. Strict arrival order via Load-Balancer
+                  NTP.
                 </p>
               </div>
             )}
@@ -525,8 +727,8 @@ export function TripPage() {
 function ShieldNote() {
   return (
     <p className="small muted">
-      <LockIcon size={14} /> Payment is confirmed by a signed gateway webhook. If the bank captures after
-      your hold expires, the charge is refunded automatically — the seat is never double-sold.
+      <LockIcon size={14} /> Confirmed tickets can be cancelled anytime before departure (up to 90% instant
+      refund). Late captures after hold expiry are auto-refunded 100%.
     </p>
   );
 }

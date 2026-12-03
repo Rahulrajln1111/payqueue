@@ -10,13 +10,17 @@ import (
 	"time"
 
 	"github.com/payqueue/busqueue/internal/booking"
+	"github.com/payqueue/busqueue/internal/domain"
 	"github.com/payqueue/busqueue/internal/queue"
 	"github.com/payqueue/busqueue/internal/store"
 )
 
 type joinRequest struct {
-	SeatCount int      `json:"seat_count"`
-	SeatIDs   []string `json:"seat_ids"`
+	SeatCount     int                `json:"seat_count"`
+	SeatIDs       []string           `json:"seat_ids"`
+	BoardingPoint string             `json:"boarding_point"`
+	DroppingPoint string             `json:"dropping_point"`
+	Passengers    []domain.Passenger `json:"passengers"`
 }
 
 func (s *Server) handleJoinQueue(w http.ResponseWriter, r *http.Request) {
@@ -32,6 +36,9 @@ func (s *Server) handleJoinQueue(w http.ResponseWriter, r *http.Request) {
 	status, err := s.svc.JoinQueue(r.Context(), r.PathValue("id"), user.ID, booking.JoinRequest{
 		SeatCount:        req.SeatCount,
 		SeatIDs:          req.SeatIDs,
+		BoardingPoint:    strings.TrimSpace(req.BoardingPoint),
+		DroppingPoint:    strings.TrimSpace(req.DroppingPoint),
+		Passengers:       req.Passengers,
 		LBTimestampNs:    lbNs,
 		RequestTimestamp: reqTS,
 	})
@@ -41,6 +48,9 @@ func (s *Server) handleJoinQueue(w http.ResponseWriter, r *http.Request) {
 		return
 	case errors.Is(err, booking.ErrInvalidSeats):
 		writeError(w, r, http.StatusUnprocessableEntity, "INVALID_SEATS", "One or more selected seats do not exist on this trip.")
+		return
+	case errors.Is(err, store.ErrSeatLimit):
+		writeError(w, r, http.StatusConflict, "SEAT_LIMIT_REACHED", "You have reached the maximum seat allowance on this departure.")
 		return
 	case errors.Is(err, booking.ErrSoldOut):
 		writeError(w, r, http.StatusConflict, "SOLD_OUT", "Every seat on this trip has been sold.")

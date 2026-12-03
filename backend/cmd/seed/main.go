@@ -134,7 +134,7 @@ func main() {
 	}
 	now := time.Now().In(ist)
 	createdTrips, createdSeats := 0, 0
-	for day := 0; day < 4; day++ {
+	for day := 0; day < 7; day++ {
 		for ri, route := range routes {
 			busName := busForRoute[ri]
 			busType := busTypeOf(buses, busName)
@@ -156,7 +156,7 @@ func main() {
 					SaleOpenAt:      now.Add(-1 * time.Hour),
 					BaseFarePaise:   fare,
 					HoldTTLSeconds:  300,
-					MaxSeatsPerUser: 4,
+					MaxSeatsPerUser: 6,
 					Seats:           plan,
 				})
 				if errors.Is(err, store.ErrConflict) {
@@ -187,7 +187,7 @@ func main() {
 		SaleOpenAt:      now.Add(3 * time.Minute),
 		BaseFarePaise:   129900,
 		HoldTTLSeconds:  240,
-		MaxSeatsPerUser: 2,
+		MaxSeatsPerUser: 6,
 		Seats:           flashPlan,
 	})
 	switch {
@@ -235,7 +235,7 @@ func ensureUser(ctx context.Context, st *store.Store, log *slog.Logger, email, h
 	}
 	_, err := st.CreateUser(ctx, store.CreateUserInput{
 		Email: email, PasswordHash: hash, FullName: name, Phone: "+919876543210",
-		Role: role, MaxSeatsPerBooking: 4,
+		Role: role, MaxSeatsPerBooking: 6,
 	})
 	if err != nil && !errors.Is(err, store.ErrEmailTaken) {
 		log.Error("seed user", "err", err, "email", email)

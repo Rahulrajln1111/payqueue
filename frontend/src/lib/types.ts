@@ -46,8 +46,11 @@ export interface Trip {
   distance_km: number;
   bus_name: string;
   bus_type: string;
+  bus_registration?: string;
   operator_name: string;
   amenities: string[] | null;
+  boarding_points?: string[];
+  dropping_points?: string[];
   available_seats: number;
   held_seats: number;
   sold_seats: number;
@@ -65,6 +68,13 @@ export interface Seat {
   hold_expires_at?: string | null;
 }
 
+export interface Passenger {
+  name: string;
+  age?: number;
+  gender?: string;
+  seat_label?: string;
+}
+
 export interface Booking {
   id: string;
   trip_id: string;
@@ -73,21 +83,30 @@ export interface Booking {
   seat_count: number;
   requested_seat_ids: string[];
   amount_paise: number;
+  refunded_paise?: number;
+  boarding_point?: string;
+  dropping_point?: string;
+  passengers?: Passenger[];
   queue_token: number;
   lb_timestamp_ns?: number;
   request_timestamp?: string;
   idempotency_key: string;
   hold_expires_at?: string | null;
   failure_code?: string;
+  cancellation_reason?: string;
   created_at: string;
   updated_at: string;
   confirmed_at?: string | null;
+  cancelled_at?: string | null;
 }
 
 export interface BookedSeat {
   seat_id: string;
   label: string;
   fare_paise: number;
+  deck?: string;
+  seat_type?: string;
+  released_at?: string | null;
 }
 
 export interface Payment {
@@ -116,29 +135,71 @@ export interface Refund {
   created_at: string;
 }
 
+export interface CancellationTier {
+  label: string;
+  min_hours: number;
+  refund_percent: number;
+}
+
+export interface CancellationPreview {
+  allowed: boolean;
+  reason?: string;
+  hours_until_departure: number;
+  applied_tier: string;
+  refund_percent: number;
+  base_amount_paise: number;
+  refund_amount_paise: number;
+  cancellation_fee_paise: number;
+  tiers: CancellationTier[];
+}
+
 export interface Ticket {
   pnr: string;
   booking_id: string;
   passenger: string;
+  passenger_phone?: string;
+  passenger_email?: string;
+  passengers?: Passenger[];
   operator: string;
   bus_name: string;
   bus_type: string;
+  bus_registration?: string;
   origin: string;
   destination: string;
+  boarding_point?: string;
+  dropping_point?: string;
   departure_at: string;
   arrival_at: string;
   seats: string[];
+  base_fare_paise?: number;
+  gst_paise?: number;
   amount_paise: number;
+  refunded_paise?: number;
+  gateway_payment_id?: string;
   issued_at: string;
 }
 
 export interface BookingView {
+  pnr?: string;
   booking: Booking;
   trip?: Trip;
   seats: BookedSeat[];
+  all_seats?: BookedSeat[];
   payment?: Payment;
   refund?: Refund;
+  refunds?: Refund[];
+  cancellation_preview?: CancellationPreview;
   ticket?: Ticket;
+}
+
+export interface ConfirmedSummary {
+  booking_id: string;
+  amount_paise: number;
+  seat_count: number;
+  seats: BookedSeat[];
+  boarding_point?: string;
+  dropping_point?: string;
+  confirmed_at?: string | null;
 }
 
 export interface QueueStatus {
@@ -154,7 +215,12 @@ export interface QueueStatus {
   lb_timestamp_ns?: number;
   request_timestamp?: string;
   seat_count: number;
+  requested_seat_ids?: string[];
   seats?: BookedSeat[];
+  confirmed_bookings?: ConfirmedSummary[];
+  your_seat_ids?: string[];
+  remaining_allowance?: number;
+  max_seats_per_booking?: number;
   hold_expires_at?: string | null;
   idempotency_key?: string;
   amount_paise: number;

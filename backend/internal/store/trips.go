@@ -28,7 +28,7 @@ const tripSelect = `
 	SELECT t.id, t.route_id, t.bus_id, t.departure_at, t.arrival_at, t.sale_open_at,
 	       t.base_fare_paise, t.status, t.hold_ttl_seconds, t.max_seats_per_user,
 	       r.origin_city, r.destination_city, r.duration_minutes, r.distance_km,
-	       b.name, b.bus_type, o.name, b.amenities, COALESCE(NULLIF(sc.total, 0), b.total_seats),
+	       b.name, b.bus_type, b.registration, o.name, b.amenities, COALESCE(NULLIF(sc.total, 0), b.total_seats),
 	       COALESCE(sc.available, 0), COALESCE(sc.held, 0), COALESCE(sc.sold, 0)
 	FROM trips t
 	JOIN routes r ON r.id = t.route_id
@@ -200,7 +200,7 @@ func (s *Store) CreateTrip(ctx context.Context, in CreateTripInput) (*domain.Tri
 		in.HoldTTLSeconds = 300
 	}
 	if in.MaxSeatsPerUser <= 0 {
-		in.MaxSeatsPerUser = 4
+		in.MaxSeatsPerUser = 6
 	}
 	var tripID string
 	err := s.withTx(ctx, func(tx pgx.Tx) error {
@@ -248,10 +248,38 @@ func scanTrip(row rowScanner) (*domain.Trip, error) {
 	if err := row.Scan(&t.ID, &t.RouteID, &t.BusID, &t.DepartureAt, &t.ArrivalAt, &t.SaleOpenAt,
 		&t.BaseFarePaise, &status, &t.HoldTTLSeconds, &t.MaxSeatsPerUser,
 		&t.OriginCity, &t.DestinationCity, &t.DurationMinutes, &t.DistanceKM,
-		&t.BusName, &t.BusType, &t.OperatorName, &t.Amenities, &t.TotalSeats,
+		&t.BusName, &t.BusType, &t.BusRegistration, &t.OperatorName, &t.Amenities, &t.TotalSeats,
 		&t.AvailableSeats, &t.HeldSeats, &t.SoldSeats); err != nil {
 		return nil, err
 	}
 	t.Status = domain.TripStatus(status)
+	t.BoardingPoints = CityStops(t.OriginCity)
+	t.DroppingPoints = CityStops(t.DestinationCity)
 	return &t, nil
+}
+
+// CityStops returns realistic intercity bus boarding/dropping terminals for a city.
+func CityStops(city string) []string {
+	key := strings.ToLower(strings.TrimSpace(city))
+	switch {
+	case strings.HasPrefix(key, "bengaluru"):
+		return []string{"Kempegowda Bus Stand (Majestic)", "Madiwala Checkpost", "Silk Board Junction", "Electronic City Toll"}
+	case strings.HasPrefix(key, "chennai"):
+		return []string{"Koyambedu CMBT", "Guindy Kathipara", "Perungalathur", "Tambaram Sanatorium"}
+	case strings.HasPrefix(key, "mumbai"):
+		return []string{"Dadar East TT Circle", "Sion Circle", "Chembur Maitri Park", "Vashi Plaza"}
+	case strings.HasPrefix(key, "pune"):
+		return []string{"Wakad Flyover", "Hinjewadi Chowk", "Shivajinagar Station", "Swargate Bus Stand"}
+	case strings.HasPrefix(key, "hyderabad"):
+		return []string{"Miyapur Cross Road", "Kukatpally KPHB", "Ameerpet Metro", "Lakdikapul"}
+	case strings.HasPrefix(key, "delhi"):
+		return []string{"Kashmere Gate ISBT", "Karol Bagh Metro", "Dhaula Kuan", "IFFCO Chowk"}
+	case strings.HasPrefix(key, "jaipur"):
+		return []string{"Sindhi Camp Bus Stand", "Narayan Singh Circle", "200 Feet Bypass", "Ajmer Pulia"}
+	default:
+		if city == "" {
+			return []string{"Central Bus Terminal"}
+		}
+		return []string{city + " Central Bus Stand", city + " Highway Bypass"}
+	}
 }
