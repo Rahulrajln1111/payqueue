@@ -10,6 +10,7 @@ import (
 
 	"github.com/payqueue/busqueue/internal/booking"
 	"github.com/payqueue/busqueue/internal/domain"
+	"github.com/payqueue/busqueue/internal/queue"
 	"github.com/payqueue/busqueue/internal/store"
 )
 
@@ -144,4 +145,100 @@ func (s *Server) handleDemoFill(w http.ResponseWriter, r *http.Request) {
 	}
 	s.log.Info("demo fill", "trip_id", tripID, "joined", joined, "admitted", admitted)
 	writeJSON(w, http.StatusOK, map[string]any{"joined": joined, "admitted": admitted})
+}
+
+
+type paymentSettingsRequest struct {
+	Provider              string  `json:"provider"` // optional, used by /test
+	ActiveGateway         string  `json:"active_gateway"`
+	BankAccountHolder     string  `json:"bank_account_holder"`
+	BankName              string  `json:"bank_name"`
+	BankAccountMasked     string  `json:"bank_account_masked"`
+	BankIFSC              string  `json:"bank_ifsc"`
+	SettlementUPIID       string  `json:"settlement_upi_id"`
+	RazorpayKeyID         *string `json:"razorpay_key_id"`
+	RazorpayKeySecret     *string `json:"razorpay_key_secret"`
+	RazorpayWebhookSecret *string `json:"razorpay_webhook_secret"`
+	StripePublishableKey  *string `json:"stripe_publishable_key"`
+	StripeSecretKey       *string `json:"stripe_secret_key"`
+	StripeWebhookSecret   *string `json:"stripe_webhook_secret"`
+	ClearRazorpay         bool    `json:"clear_razorpay"`
+	ClearStripe           bool    `json:"clear_stripe"`
+}
+
+func (s *Server) handleGetPaymentSettings(w http.ResponseWriter, r *http.Request) {
+	ps, err := s.store.GetPaymentSettings(r.Context(), s.cfg.JWTSecret)
+	if err != nil {
+		s.log.Error("get payment settings", "err", err)
+		writeError(w, r, http.StatusInternalServerError, "INTERNAL", "Could not load payment settings.")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"settings": ps.ToView(s.cfg.PublicBaseURL)})
+}
+
+func (s *Server) handleUpdatePaymentSettings(w http.ResponseWriter, r *http.Request) {
+	actor := userFrom(r.Context())
+	var req paymentSettingsRequest
+	if err := decodeJSON(w, r, &req); err != nil {
+		writeError(w, r, http.StatusBadRequest, "INVALID_BODY", err.Error())
+		return
+	}
+	saved, err := s.store.SavePaymentSettings(r.Context(), s.cfg.JWTSecret, store.UpdatePaymentSettingsInput{
+		ActiveGateway:         req.ActiveGateway,
+		BankAccountHolder:     req.BankAccountHolder,
+		BankName:              req.BankName,
+		BankAccountMasked:     req.BankAccountMasked,
+		BankIFSC:              req.BankIFSC,
+		SettlementUPIID:       req.SettlementUPIID,
+		RazorpayKeyID:         req.RazorpayKeyID,
+		RazorpayKeySecret:     req.RazorpayKeySecret,
+		RazorpayWebhookSecret: req.RazorpayWebhookSecret,
+		StripePublishableKey:  req.StripePublishableKey,
+		StripeSecretKey:       req.StripeSecretKey,
+		StripeWebhookSecret:   req.StripeWebhookSecret,
+		ClearRazorpay:         req.ClearRazorpay,
+		ClearStripe:           req.ClearStripe,
+		ActorUserID:           actor.ID,
+	})
+	switch {
+	case errors.Is(err, store.ErrConflict):
+		writeError(w, r, http.StatusUnprocessableEntity, "INVALID_GATEWAY_SETTINGS", err.Error())
+		return
+	case err != nil:
+		s.log.Error("save payment settings", "err", err)
+		writeError(w, r, http.StatusInternalServerError, "INTERNAL", "Could not save payment settings.")
+		return
+	}
+
+	s.svc.InvalidateGatewayCache()
+	_ = s.q.PublishRaw(r.Context(), queue.EventChannel("payment_settings"), []byte(`{"event":"updated"}`))
+	_ = s.store.InsertAudit(r.Context(), actor.ID, "", "admin.payment_settings_updated", map[string]any{
+		"active_gateway": saved.ActiveGateway,
+		"bank_name":      saved.BankName,
+	})
+	writeJSON(w, http.StatusOK, map[string]any{"settings": saved.ToView(s.cfg.PublicBaseURL)})
+}
+
+func (s *Server) handleTestPaymentSettings(w http.ResponseWriter, r *http.Request) {
+	var req paymentSettingsRequest
+	if r.ContentLength > 0 {
+		if err := decodeJSON(w, r, &req); err != nil {
+			writeError(w, r, http.StatusBadRequest, "INVALID_BODY", err.Error())
+			return
+		}
+	}
+	provider := req.Provider
+	if provider == "" {
+		provider = req.ActiveGateway
+	}
+	res, err := s.svc.TestGatewayConnection(r.Context(), provider, store.UpdatePaymentSettingsInput{
+		RazorpayKeyID:     req.RazorpayKeyID,
+		RazorpayKeySecret: req.RazorpayKeySecret,
+		StripeSecretKey:   req.StripeSecretKey,
+	})
+	if err != nil {
+		writeError(w, r, http.StatusBadGateway, "GATEWAY_TEST_FAILED", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
 }

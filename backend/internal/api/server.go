@@ -87,6 +87,9 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("GET /api/v1/admin/trips/{id}/metrics", s.requireAdmin(s.handleAdminTripMetrics))
 	mux.Handle("GET /api/v1/admin/metrics", s.requireAdmin(s.handleAdminMetrics))
 	mux.Handle("POST /api/v1/admin/trips/{id}/demo-fill", s.requireAdmin(s.handleDemoFill))
+	mux.Handle("GET /api/v1/admin/payment-settings", s.requireAdmin(s.handleGetPaymentSettings))
+	mux.Handle("PUT /api/v1/admin/payment-settings", s.requireAdmin(s.handleUpdatePaymentSettings))
+	mux.Handle("POST /api/v1/admin/payment-settings/test", s.requireAdmin(s.handleTestPaymentSettings))
 
 	mux.Handle("/", s.staticHandler())
 	return s.middleware(mux)

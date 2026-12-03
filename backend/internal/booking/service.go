@@ -9,8 +9,11 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"math"
+	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -100,6 +103,10 @@ type Service struct {
 	refund    chan struct{}
 	outbox    chan struct{}
 	startOnce sync.Once
+
+	gwMu        sync.RWMutex
+	gwSettings  *store.PaymentSettings
+	gwExpiresAt time.Time
 }
 
 func NewService(st *store.Store, q *queue.Manager, gw payment.Gateway, cfg config.Config, log *slog.Logger) *Service {
@@ -118,7 +125,205 @@ func NewService(st *store.Store, q *queue.Manager, gw payment.Gateway, cfg confi
 func (s *Service) SetMetrics(reg *metrics.Registry) { s.metrics = reg }
 func (s *Service) Store() *store.Store              { return s.store }
 func (s *Service) Queue() *queue.Manager            { return s.q }
-func (s *Service) Gateway() payment.Gateway         { return s.gateway }
+func (s *Service) Gateway() payment.Gateway         { return s.ActiveGateway(context.Background()) }
+
+func (s *Service) InvalidateGatewayCache() {
+	s.gwMu.Lock()
+	s.gwExpiresAt = time.Time{}
+	s.gwMu.Unlock()
+}
+
+func (s *Service) loadPaymentSettings(ctx context.Context) *store.PaymentSettings {
+	now := time.Now()
+	s.gwMu.RLock()
+	if s.gwSettings != nil && now.Before(s.gwExpiresAt) {
+		cached := *s.gwSettings
+		s.gwMu.RUnlock()
+		return &cached
+	}
+	s.gwMu.RUnlock()
+
+	readCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	ps, err := s.store.GetPaymentSettings(readCtx, s.cfg.JWTSecret)
+	if err != nil {
+		return nil
+	}
+	s.gwMu.Lock()
+	s.gwSettings = ps
+	s.gwExpiresAt = time.Now().Add(2500 * time.Millisecond)
+	s.gwMu.Unlock()
+	return ps
+}
+
+// GatewayFor resolves a specific gateway ("mock", "razorpay", "stripe") using runtime DB
+// settings (falling back to env config), so webhooks and refunds continue to work for
+// historical orders even after the admin switches the active checkout mode.
+func (s *Service) GatewayFor(ctx context.Context, name string) (payment.Gateway, bool) {
+	ps := s.loadPaymentSettings(ctx)
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "mock":
+		if s.gateway != nil && s.gateway.Name() == "mock" {
+			return s.gateway, true
+		}
+		gw := payment.NewMockGateway(s.cfg.MockGatewayURL, s.cfg.MockGatewayKeyID,
+			s.cfg.MockGatewayKeySecret, s.cfg.MockWebhookSecret)
+		gw.PublicURL = s.cfg.MockGatewayPublicURL
+		return gw, true
+	case "razorpay":
+		if ps != nil && ps.RazorpayKeyID != "" && ps.RazorpayKeySecret != "" {
+			return payment.NewRazorpayGateway(ps.RazorpayKeyID, ps.RazorpayKeySecret,
+				ps.RazorpayWebhookSecret, s.cfg.RazorpayAPIBase), true
+		}
+		if s.gateway != nil && s.gateway.Name() == "razorpay" {
+			return s.gateway, true
+		}
+		if s.cfg.RazorpayKeyID != "" && s.cfg.RazorpayKeySecret != "" {
+			return payment.NewRazorpayGateway(s.cfg.RazorpayKeyID, s.cfg.RazorpayKeySecret,
+				s.cfg.RazorpayWebhookSecret, s.cfg.RazorpayAPIBase), true
+		}
+		return nil, false
+	case "stripe":
+		if ps != nil && ps.StripeSecretKey != "" {
+			return payment.NewStripeGateway(ps.StripeSecretKey, ps.StripePublishableKey,
+				ps.StripeWebhookSecret, s.cfg.PublicBaseURL, s.cfg.StripeAPIBase), true
+		}
+		if s.gateway != nil && s.gateway.Name() == "stripe" {
+			return s.gateway, true
+		}
+		if s.cfg.StripeSecretKey != "" {
+			return payment.NewStripeGateway(s.cfg.StripeSecretKey, s.cfg.StripePublishableKey,
+				s.cfg.StripeWebhookSecret, s.cfg.PublicBaseURL, s.cfg.StripeAPIBase), true
+		}
+		return nil, false
+	default:
+		return nil, false
+	}
+}
+
+// ActiveGateway returns the gateway currently selected by the admin for new checkouts.
+func (s *Service) ActiveGateway(ctx context.Context) payment.Gateway {
+	ps := s.loadPaymentSettings(ctx)
+	if ps != nil && ps.ActiveGateway != "" {
+		if gw, ok := s.GatewayFor(ctx, ps.ActiveGateway); ok {
+			return gw
+		}
+	}
+	return s.gateway
+}
+
+// TestGatewayConnection performs a live connectivity & authentication check against a gateway.
+func (s *Service) TestGatewayConnection(ctx context.Context, provider string, override store.UpdatePaymentSettingsInput) (map[string]any, error) {
+	ps, err := s.store.GetPaymentSettings(ctx, s.cfg.JWTSecret)
+	if err != nil {
+		ps = &store.PaymentSettings{ActiveGateway: "mock"}
+	}
+	target := strings.ToLower(strings.TrimSpace(provider))
+	if target == "" {
+		target = ps.ActiveGateway
+	}
+	client := &http.Client{Timeout: 8 * time.Second}
+
+	switch target {
+	case "mock":
+		gw, _ := s.GatewayFor(ctx, "mock")
+		order, err := gw.CreateOrder(ctx, payment.OrderRequest{
+			AmountPaise: 100,
+			Currency:    "INR",
+			Receipt:     "admin-connectivity-test",
+		})
+		if err != nil {
+			return nil, fmt.Errorf("Sandbox PSP unreachable: %w", err)
+		}
+		return map[string]any{
+			"ok":      true,
+			"gateway": "mock",
+			"mode":    "simulation",
+			"message": fmt.Sprintf("Sandbox PSP healthy — dry-run ₹1 order %s created.", order.ID),
+		}, nil
+
+	case "razorpay":
+		keyID := ps.RazorpayKeyID
+		keySecret := ps.RazorpayKeySecret
+		if override.RazorpayKeyID != nil && strings.TrimSpace(*override.RazorpayKeyID) != "" {
+			keyID = strings.TrimSpace(*override.RazorpayKeyID)
+		}
+		if override.RazorpayKeySecret != nil && strings.TrimSpace(*override.RazorpayKeySecret) != "" {
+			keySecret = strings.TrimSpace(*override.RazorpayKeySecret)
+		}
+		if keyID == "" || keySecret == "" {
+			return nil, fmt.Errorf("%w: enter Razorpay Key ID and Key Secret first", store.ErrConflict)
+		}
+		apiBase := strings.TrimRight(s.cfg.RazorpayAPIBase, "/")
+		if apiBase == "" {
+			apiBase = "https://api.razorpay.com"
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, apiBase+"/v1/orders?count=1", nil)
+		if err != nil {
+			return nil, err
+		}
+		req.SetBasicAuth(keyID, keySecret)
+		resp, err := client.Do(req)
+		if err != nil {
+			return nil, fmt.Errorf("Razorpay network error: %w", err)
+		}
+		defer resp.Body.Close()
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
+		if resp.StatusCode >= 300 {
+			return nil, fmt.Errorf("Razorpay rejected credentials (HTTP %d): %s", resp.StatusCode, strings.TrimSpace(string(body)))
+		}
+		mode := "test"
+		if strings.HasPrefix(keyID, "rzp_live_") {
+			mode = "live"
+		}
+		return map[string]any{
+			"ok":      true,
+			"gateway": "razorpay",
+			"mode":    mode,
+			"message": fmt.Sprintf("Razorpay %s credentials verified (%s) — ready to settle to your linked bank account.", strings.ToUpper(mode), keyID),
+		}, nil
+
+	case "stripe":
+		secretKey := ps.StripeSecretKey
+		if override.StripeSecretKey != nil && strings.TrimSpace(*override.StripeSecretKey) != "" {
+			secretKey = strings.TrimSpace(*override.StripeSecretKey)
+		}
+		if secretKey == "" {
+			return nil, fmt.Errorf("%w: enter Stripe Secret Key first", store.ErrConflict)
+		}
+		apiBase := strings.TrimRight(s.cfg.StripeAPIBase, "/")
+		if apiBase == "" {
+			apiBase = "https://api.stripe.com"
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, apiBase+"/v1/balance", nil)
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("Authorization", "Bearer "+secretKey)
+		resp, err := client.Do(req)
+		if err != nil {
+			return nil, fmt.Errorf("Stripe network error: %w", err)
+		}
+		defer resp.Body.Close()
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
+		if resp.StatusCode >= 300 {
+			return nil, fmt.Errorf("Stripe rejected credentials (HTTP %d): %s", resp.StatusCode, strings.TrimSpace(string(body)))
+		}
+		mode := "test"
+		if strings.HasPrefix(secretKey, "sk_live_") {
+			mode = "live"
+		}
+		return map[string]any{
+			"ok":      true,
+			"gateway": "stripe",
+			"mode":    mode,
+			"message": fmt.Sprintf("Stripe %s credentials verified — ready to settle to your connected bank account.", strings.ToUpper(mode)),
+		}, nil
+
+	default:
+		return nil, fmt.Errorf("%w: unknown gateway %q", store.ErrConflict, target)
+	}
+}
 
 func (s *Service) addMetric(name string, delta float64, labels map[string]string) {
 	if s.metrics != nil {
@@ -601,12 +806,19 @@ func (s *Service) StartPayment(ctx context.Context, bookingID, userID, idempoten
 		return nil, ErrAlreadyPaid
 	}
 
+	activeGw := s.ActiveGateway(ctx)
+	if existing != nil && existing.Gateway != "" {
+		if gwForExisting, ok := s.GatewayFor(ctx, existing.Gateway); ok {
+			activeGw = gwForExisting
+		}
+	}
+
 	var order *payment.Order
 	if existing != nil {
 		order = &payment.Order{ID: existing.GatewayOrderID, AmountPaise: existing.AmountPaise, Currency: existing.Currency}
 	} else {
 		// NOTE: this branch is only taken when no order exists for the booking.
-		order, err = s.gateway.CreateOrder(ctx, payment.OrderRequest{
+		order, err = activeGw.CreateOrder(ctx, payment.OrderRequest{
 			AmountPaise: b.AmountPaise,
 			Currency:    "INR",
 			Receipt:     b.ID,
@@ -620,14 +832,11 @@ func (s *Service) StartPayment(ctx context.Context, bookingID, userID, idempoten
 		if err != nil {
 			return nil, fmt.Errorf("create gateway order: %w", err)
 		}
-		record, err := s.store.CreatePaymentOrder(ctx, b.ID, s.gateway.Name(), order.ID, b.IdempotencyKey, b.AmountPaise)
+		record, err := s.store.CreatePaymentOrder(ctx, b.ID, activeGw.Name(), order.ID, b.IdempotencyKey, b.AmountPaise)
 		if err != nil {
 			return nil, err
 		}
-		// If a concurrent attempt won the unique booking->order insert, always use the
-		// persisted order. The losing gateway order is never shown to the browser, so
-		// it can never be the order the user pays against.
-		order = &payment.Order{ID: record.GatewayOrderID, AmountPaise: record.AmountPaise, Currency: record.Currency}
+		order = &payment.Order{ID: record.GatewayOrderID, AmountPaise: record.AmountPaise, Currency: record.Currency, CheckoutURL: order.CheckoutURL}
 	}
 
 	b, err = s.store.MarkPaymentAttempt(ctx, b.ID)
@@ -649,7 +858,7 @@ func (s *Service) StartPayment(ctx context.Context, bookingID, userID, idempoten
 	if trip != nil {
 		description = trip.OriginCity + " → " + trip.DestinationCity
 	}
-	checkout := s.gateway.Checkout(order, b.ID, prefill)
+	checkout := activeGw.Checkout(order, b.ID, prefill)
 	checkout.Description = description
 	_ = s.q.PublishUser(ctx, b.UserID, map[string]any{"type": "booking.updated", "trip_id": b.TripID})
 	return &CheckoutSession{Booking: b, Payment: pay, Checkout: checkout}, nil
@@ -666,7 +875,11 @@ func (s *Service) VerifyCheckoutReturn(ctx context.Context, bookingID, userID, o
 	if err != nil {
 		return nil, err
 	}
-	switch gw := s.gateway.(type) {
+	targetGw, ok := s.GatewayFor(ctx, pay.Gateway)
+	if !ok {
+		targetGw = s.ActiveGateway(ctx)
+	}
+	switch gw := targetGw.(type) {
 	case *payment.RazorpayGateway:
 		if pay.GatewayOrderID != orderID {
 			return nil, store.ErrConflict

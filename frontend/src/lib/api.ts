@@ -6,6 +6,8 @@ import type {
   Meta,
   NotificationItem,
   Passenger,
+  PaymentSettingsUpdate,
+  PaymentSettingsView,
   PlatformMetrics,
   QueueStatus,
   Seat,
@@ -201,5 +203,15 @@ export const api = {
       "POST",
       `/api/v1/admin/trips/${encodeURIComponent(tripId)}/demo-fill`,
       { users },
+    ),
+  adminGetPaymentSettings: () =>
+    request<{ settings: PaymentSettingsView }>("GET", "/api/v1/admin/payment-settings"),
+  adminSavePaymentSettings: (body: PaymentSettingsUpdate) =>
+    request<{ settings: PaymentSettingsView }>("PUT", "/api/v1/admin/payment-settings", body),
+  adminTestPaymentSettings: (body: Partial<PaymentSettingsUpdate>) =>
+    request<{ ok: boolean; gateway: string; mode: string; message: string }>(
+      "POST",
+      "/api/v1/admin/payment-settings/test",
+      body,
     ),
 };

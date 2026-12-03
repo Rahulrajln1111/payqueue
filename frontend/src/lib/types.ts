@@ -303,3 +303,45 @@ export interface Meta {
   max_seats: number;
   server_time: string;
 }
+
+export interface PaymentSettingsView {
+  active_gateway: "mock" | "razorpay" | "stripe";
+  simulation_enabled: boolean;
+  bank_account_holder: string;
+  bank_name: string;
+  bank_account_masked: string;
+  bank_ifsc: string;
+  settlement_upi_id: string;
+  razorpay_key_id: string;
+  razorpay_key_secret_mask: string;
+  razorpay_webhook_secret_mask: string;
+  razorpay_configured: boolean;
+  razorpay_mode: "live" | "test" | "unconfigured";
+  stripe_publishable_key: string;
+  stripe_secret_key_mask: string;
+  stripe_webhook_secret_mask: string;
+  stripe_configured: boolean;
+  stripe_mode: "live" | "test" | "unconfigured";
+  webhook_url_mock: string;
+  webhook_url_razorpay: string;
+  webhook_url_stripe: string;
+  updated_at: string;
+}
+
+export interface PaymentSettingsUpdate {
+  provider?: string;
+  active_gateway: "mock" | "razorpay" | "stripe";
+  bank_account_holder: string;
+  bank_name: string;
+  bank_account_masked: string;
+  bank_ifsc: string;
+  settlement_upi_id: string;
+  razorpay_key_id?: string;
+  razorpay_key_secret?: string;
+  razorpay_webhook_secret?: string;
+  stripe_publishable_key?: string;
+  stripe_secret_key?: string;
+  stripe_webhook_secret?: string;
+  clear_razorpay?: boolean;
+  clear_stripe?: boolean;
+}

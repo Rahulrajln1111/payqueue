@@ -1,11 +1,22 @@
 import { useCallback, useEffect, useState } from "react";
 import { Link } from "react-router-dom";
-import { AlertIcon, ArrowRightIcon, BoltIcon, RefreshIcon, UsersIcon } from "../components/Icons";
+import {
+  AlertIcon,
+  ArrowRightIcon,
+  BoltIcon,
+  CheckIcon,
+  LockIcon,
+  RefreshIcon,
+  ShieldIcon,
+  UsersIcon,
+} from "../components/Icons";
 import { api, ApiError } from "../lib/api";
 import { useAuth } from "../lib/auth";
 import { useToast } from "../lib/toast";
 import { dateOnly, money, timeOnly, tripLabel } from "../lib/format";
-import type { PlatformMetrics, Trip, TripMetrics } from "../lib/types";
+import type { PaymentSettingsView, PlatformMetrics, Trip, TripMetrics } from "../lib/types";
+
+type GatewayChoice = "mock" | "razorpay" | "stripe";
 
 export function AdminPage() {
   const { user, ready, openAuth } = useAuth();
@@ -20,26 +31,136 @@ export function AdminPage() {
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
 
-  const load = useCallback(async () => {
-    try {
-      const [metricsRes, tripsRes] = await Promise.all([api.adminMetrics(), api.listTrips({})]);
-      setPlatform(metricsRes.metrics);
-      setLive(metricsRes.live);
-      setTrips(tripsRes.trips);
-      setError("");
-    } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Could not load operations data.");
-    } finally {
-      setLoading(false);
-    }
+  // Payment Mode & Bank Settlement state
+  const [paySettings, setPaySettings] = useState<PaymentSettingsView | null>(null);
+  const [selectedGw, setSelectedGw] = useState<GatewayChoice>("mock");
+  const [bankHolder, setBankHolder] = useState("");
+  const [bankName, setBankName] = useState("");
+  const [bankAcct, setBankAcct] = useState("");
+  const [bankIfsc, setBankIfsc] = useState("");
+  const [settlementUpi, setSettlementUpi] = useState("");
+  const [rzpKeyId, setRzpKeyId] = useState("");
+  const [rzpKeySecret, setRzpKeySecret] = useState("");
+  const [rzpWebhookSecret, setRzpWebhookSecret] = useState("");
+  const [stripePubKey, setStripePubKey] = useState("");
+  const [stripeSecKey, setStripeSecKey] = useState("");
+  const [stripeWhSecret, setStripeWhSecret] = useState("");
+  const [savingSettings, setSavingSettings] = useState(false);
+  const [testingGw, setTestingGw] = useState(false);
+  const [testBanner, setTestBanner] = useState<{ ok: boolean; text: string } | null>(null);
+
+  const hydratePaymentForm = useCallback((s: PaymentSettingsView) => {
+    setPaySettings(s);
+    setSelectedGw(s.active_gateway);
+    setBankHolder(s.bank_account_holder);
+    setBankName(s.bank_name);
+    setBankAcct(s.bank_account_masked);
+    setBankIfsc(s.bank_ifsc);
+    setSettlementUpi(s.settlement_upi_id);
+    setRzpKeyId(s.razorpay_key_id);
+    setRzpKeySecret("");
+    setRzpWebhookSecret("");
+    setStripePubKey(s.stripe_publishable_key);
+    setStripeSecKey("");
+    setStripeWhSecret("");
   }, []);
+
+  const load = useCallback(
+    async (refreshForm = false) => {
+      try {
+        const [metricsRes, tripsRes, settingsRes] = await Promise.all([
+          api.adminMetrics(),
+          api.listTrips({}),
+          api.adminGetPaymentSettings(),
+        ]);
+        setPlatform(metricsRes.metrics);
+        setLive(metricsRes.live);
+        setTrips(tripsRes.trips);
+        if (refreshForm || !paySettings) {
+          hydratePaymentForm(settingsRes.settings);
+        } else {
+          setPaySettings(settingsRes.settings);
+        }
+        setError("");
+      } catch (err) {
+        setError(err instanceof ApiError ? err.message : "Could not load operations data.");
+      } finally {
+        setLoading(false);
+      }
+    },
+    [hydratePaymentForm, paySettings],
+  );
 
   useEffect(() => {
     if (!ready || !user || user.role !== "admin") return;
-    void load();
-    const timer = window.setInterval(() => void load(), 10000);
+    void load(true);
+    const timer = window.setInterval(() => void load(false), 10000);
     return () => window.clearInterval(timer);
-  }, [ready, user, load]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ready, user]);
+
+  const savePaymentMode = async (overrideGateway?: GatewayChoice) => {
+    const targetGateway = overrideGateway ?? selectedGw;
+    setSavingSettings(true);
+    setTestBanner(null);
+    try {
+      const res = await api.adminSavePaymentSettings({
+        active_gateway: targetGateway,
+        bank_account_holder: bankHolder,
+        bank_name: bankName,
+        bank_account_masked: bankAcct,
+        bank_ifsc: bankIfsc,
+        settlement_upi_id: settlementUpi,
+        razorpay_key_id: rzpKeyId,
+        razorpay_key_secret: rzpKeySecret || undefined,
+        razorpay_webhook_secret: rzpWebhookSecret || undefined,
+        stripe_publishable_key: stripePubKey,
+        stripe_secret_key: stripeSecKey || undefined,
+        stripe_webhook_secret: stripeWhSecret || undefined,
+      });
+      hydratePaymentForm(res.settings);
+      push(
+        res.settings.active_gateway === "mock"
+          ? "Simulation Mode is ACTIVE across all servers."
+          : `${res.settings.active_gateway.toUpperCase()} gateway is now ACTIVE across all servers!`,
+        "success",
+      );
+    } catch (err) {
+      const msg = err instanceof ApiError ? err.message : "Could not save payment settings.";
+      setTestBanner({ ok: false, text: msg });
+      push(msg, "error");
+    } finally {
+      setSavingSettings(false);
+    }
+  };
+
+  const testGateway = async (provider?: GatewayChoice) => {
+    const target = provider ?? selectedGw;
+    setTestingGw(true);
+    setTestBanner(null);
+    try {
+      const res = await api.adminTestPaymentSettings({
+        provider: target,
+        active_gateway: target,
+        razorpay_key_id: rzpKeyId,
+        razorpay_key_secret: rzpKeySecret || undefined,
+        stripe_secret_key: stripeSecKey || undefined,
+      });
+      setTestBanner({ ok: true, text: res.message });
+      push(res.message, "success");
+    } catch (err) {
+      const msg = err instanceof ApiError ? err.message : "Connection test failed.";
+      setTestBanner({ ok: false, text: msg });
+      push(msg, "error");
+    } finally {
+      setTestingGw(false);
+    }
+  };
+
+  const copyWebhook = (url: string) => {
+    void navigator.clipboard?.writeText(url);
+    push("Webhook URL copied to clipboard.", "info");
+  };
 
   const openSale = async (tripId: string) => {
     setBusy(tripId);
@@ -83,7 +204,7 @@ export function AdminPage() {
       <div className="container page">
         <div className="empty-state">
           <h1>Operations console</h1>
-          <p className="muted">Sign in with an admin account to open sales and watch live queues.</p>
+          <p className="muted">Sign in with an admin account to open sales and manage payment gateways.</p>
           <button type="button" className="btn btn-primary" onClick={openAuth}>
             Sign in
           </button>
@@ -117,15 +238,17 @@ export function AdminPage() {
         )
       : 0;
 
+  const liveActiveGw = paySettings?.active_gateway ?? "mock";
+
   return (
     <div className="container page admin-page">
       <header className="page-head">
         <div>
           <span className="eyebrow">Live operations</span>
-          <h1 className="page-title">Queue control room</h1>
-          <p className="muted">Durable truth from PostgreSQL, live depths from Redis.</p>
+          <h1 className="page-title">Queue &amp; payment control room</h1>
+          <p className="muted">Durable truth from PostgreSQL, live depths from Redis, hot-swappable payment gateways.</p>
         </div>
-        <button type="button" className="btn btn-ghost" onClick={() => void load()}>
+        <button type="button" className="btn btn-ghost" onClick={() => void load(true)}>
           <RefreshIcon size={16} /> Refresh
         </button>
       </header>
@@ -161,13 +284,393 @@ export function AdminPage() {
               </span>
             </div>
             <div className="metric-card">
-              <span className="eyebrow">Needs attention</span>
-              <strong>{platform.pending_refunds}</strong>
+              <span className="eyebrow">Active checkout mode</span>
+              <strong>{liveActiveGw === "mock" ? "Simulation" : liveActiveGw.toUpperCase()}</strong>
               <span className="muted small">
-                pending refunds · {platform.outbox_backlog} outbox events queued
+                {platform.pending_refunds} pending refunds · {platform.outbox_backlog} outbox queued
               </span>
             </div>
           </div>
+
+          <section className="admin-section card gateway-panel">
+            <div className="section-head compact">
+              <div>
+                <span className="eyebrow">Payment routing &amp; bank payout</span>
+                <h2>Simulation Mode vs. Real Bank Settlement</h2>
+                <p className="muted small">
+                  Keep <strong>Simulation Mode</strong> ON for free demos &amp; load tests, or switch to{" "}
+                  <strong>Razorpay / Stripe</strong> anytime to receive real UPI &amp; Card payouts in your bank
+                  account — zero server restarts required.
+                </p>
+              </div>
+              {liveActiveGw !== "mock" ? (
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm"
+                  disabled={savingSettings}
+                  onClick={() => void savePaymentMode("mock")}
+                >
+                  Switch back to Simulation
+                </button>
+              ) : (
+                <span className="badge badge-success">
+                  <CheckIcon size={13} /> Simulation active
+                </span>
+              )}
+            </div>
+
+            <div className="gw-mode-grid">
+              <button
+                type="button"
+                className={`gw-mode-card ${selectedGw === "mock" ? "is-selected" : ""}`}
+                onClick={() => {
+                  setSelectedGw("mock");
+                  setTestBanner(null);
+                }}
+              >
+                <div className="gw-mode-top">
+                  <strong>1. Simulation (Sandbox PSP)</strong>
+                  <span className={`badge ${liveActiveGw === "mock" ? "badge-success" : "badge-neutral"}`}>
+                    {liveActiveGw === "mock" ? "LIVE ACTIVE" : "READY"}
+                  </span>
+                </div>
+                <p className="muted small">
+                  Interactive UPI, Card, Decline (<code>fail@okhdfc</code>), Timeout &amp; Late-Capture simulator on{" "}
+                  <code>:4292</code>. Charges ₹0 real money.
+                </p>
+              </button>
+
+              <button
+                type="button"
+                className={`gw-mode-card ${selectedGw === "razorpay" ? "is-selected" : ""}`}
+                onClick={() => {
+                  setSelectedGw("razorpay");
+                  setTestBanner(null);
+                }}
+              >
+                <div className="gw-mode-top">
+                  <strong>2. Razorpay (UPI / Cards → Bank)</strong>
+                  <span
+                    className={`badge ${
+                      liveActiveGw === "razorpay"
+                        ? "badge-success"
+                        : paySettings?.razorpay_configured
+                          ? "badge-info"
+                          : "badge-neutral"
+                    }`}
+                  >
+                    {liveActiveGw === "razorpay"
+                      ? `ACTIVE (${paySettings?.razorpay_mode.toUpperCase()})`
+                      : paySettings?.razorpay_configured
+                        ? `${paySettings.razorpay_mode.toUpperCase()} SAVED`
+                        : "ADD KEYS"}
+                  </span>
+                </div>
+                <p className="muted small">
+                  Accept real GPay, PhonePe, Paytm UPI, Cards &amp; NetBanking; Razorpay settles funds directly to
+                  your linked Indian bank account / IFSC.
+                </p>
+              </button>
+
+              <button
+                type="button"
+                className={`gw-mode-card ${selectedGw === "stripe" ? "is-selected" : ""}`}
+                onClick={() => {
+                  setSelectedGw("stripe");
+                  setTestBanner(null);
+                }}
+              >
+                <div className="gw-mode-top">
+                  <strong>3. Stripe (Global Cards → Bank)</strong>
+                  <span
+                    className={`badge ${
+                      liveActiveGw === "stripe"
+                        ? "badge-success"
+                        : paySettings?.stripe_configured
+                          ? "badge-info"
+                          : "badge-neutral"
+                    }`}
+                  >
+                    {liveActiveGw === "stripe"
+                      ? `ACTIVE (${paySettings?.stripe_mode.toUpperCase()})`
+                      : paySettings?.stripe_configured
+                        ? `${paySettings.stripe_mode.toUpperCase()} SAVED`
+                        : "ADD KEYS"}
+                  </span>
+                </div>
+                <p className="muted small">
+                  Hosted Stripe Checkout for domestic &amp; international cards; payouts settle directly to your
+                  Stripe-connected bank account.
+                </p>
+              </button>
+            </div>
+
+            {selectedGw === "mock" ? (
+              <div className="gw-config-box">
+                <div className="sim-info-row">
+                  <div>
+                    <strong>Simulation Mode is selected</strong>
+                    <p className="muted small">
+                      All new checkouts open the hosted PayQueue Sandbox PSP. Existing Razorpay/Stripe keys &amp;
+                      bank details stay encrypted in PostgreSQL so you can switch modes in one click.
+                    </p>
+                  </div>
+                  <div className="row-actions">
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-sm"
+                      disabled={testingGw}
+                      onClick={() => void testGateway("mock")}
+                    >
+                      {testingGw ? "Testing…" : "Test Sandbox PSP"}
+                    </button>
+                    {liveActiveGw !== "mock" ? (
+                      <button
+                        type="button"
+                        className="btn btn-primary btn-sm"
+                        disabled={savingSettings}
+                        onClick={() => void savePaymentMode("mock")}
+                      >
+                        {savingSettings ? "Switching…" : "Activate Simulation Now"}
+                      </button>
+                    ) : null}
+                  </div>
+                </div>
+              </div>
+            ) : (
+              <div className="gw-config-box">
+                <div className="gw-two-col">
+                  <div className="gw-col">
+                    <h4>
+                      <LockIcon size={15} />{" "}
+                      {selectedGw === "razorpay" ? "Razorpay API Credentials" : "Stripe API Credentials"}
+                    </h4>
+                    <p className="muted small">
+                      Secrets are encrypted at rest with AES-256-GCM in PostgreSQL. Leave secret fields blank to
+                      keep previously saved secrets.
+                    </p>
+
+                    {selectedGw === "razorpay" ? (
+                      <div className="gw-fields">
+                        <label className="field compact-field">
+                          <span>Razorpay Key ID (rzp_live_… for real bank payout, rzp_test_… for test)</span>
+                          <input
+                            type="text"
+                            placeholder="rzp_live_xxxxxxxxxxxxxx"
+                            value={rzpKeyId}
+                            onChange={(e) => setRzpKeyId(e.target.value)}
+                          />
+                        </label>
+                        <label className="field compact-field">
+                          <span>
+                            Razorpay Key Secret{" "}
+                            {paySettings?.razorpay_key_secret_mask
+                              ? `(saved: ${paySettings.razorpay_key_secret_mask})`
+                              : ""}
+                          </span>
+                          <input
+                            type="password"
+                            placeholder={
+                              paySettings?.razorpay_key_secret_mask
+                                ? "Leave blank to keep saved secret"
+                                : "Enter Key Secret from Razorpay Dashboard"
+                            }
+                            value={rzpKeySecret}
+                            onChange={(e) => setRzpKeySecret(e.target.value)}
+                          />
+                        </label>
+                        <label className="field compact-field">
+                          <span>
+                            Webhook Secret{" "}
+                            {paySettings?.razorpay_webhook_secret_mask
+                              ? `(saved: ${paySettings.razorpay_webhook_secret_mask})`
+                              : ""}
+                          </span>
+                          <input
+                            type="password"
+                            placeholder={
+                              paySettings?.razorpay_webhook_secret_mask
+                                ? "Leave blank to keep saved webhook secret"
+                                : "Min 8+ chars secret configured on Razorpay Webhook"
+                            }
+                            value={rzpWebhookSecret}
+                            onChange={(e) => setRzpWebhookSecret(e.target.value)}
+                          />
+                        </label>
+                        {paySettings?.webhook_url_razorpay ? (
+                          <div className="webhook-copy-row">
+                            <span className="mono small">{paySettings.webhook_url_razorpay}</span>
+                            <button
+                              type="button"
+                              className="link-btn"
+                              onClick={() => copyWebhook(paySettings.webhook_url_razorpay)}
+                            >
+                              Copy Webhook URL
+                            </button>
+                          </div>
+                        ) : null}
+                      </div>
+                    ) : (
+                      <div className="gw-fields">
+                        <label className="field compact-field">
+                          <span>Stripe Publishable Key (pk_live_… or pk_test_…)</span>
+                          <input
+                            type="text"
+                            placeholder="pk_live_xxxxxxxxxxxxxx"
+                            value={stripePubKey}
+                            onChange={(e) => setStripePubKey(e.target.value)}
+                          />
+                        </label>
+                        <label className="field compact-field">
+                          <span>
+                            Stripe Secret Key{" "}
+                            {paySettings?.stripe_secret_key_mask
+                              ? `(saved: ${paySettings.stripe_secret_key_mask})`
+                              : ""}
+                          </span>
+                          <input
+                            type="password"
+                            placeholder={
+                              paySettings?.stripe_secret_key_mask
+                                ? "Leave blank to keep saved secret"
+                                : "sk_live_… (real payout) or sk_test_…"
+                            }
+                            value={stripeSecKey}
+                            onChange={(e) => setStripeSecKey(e.target.value)}
+                          />
+                        </label>
+                        <label className="field compact-field">
+                          <span>
+                            Stripe Webhook Signing Secret{" "}
+                            {paySettings?.stripe_webhook_secret_mask
+                              ? `(saved: ${paySettings.stripe_webhook_secret_mask})`
+                              : ""}
+                          </span>
+                          <input
+                            type="password"
+                            placeholder={
+                              paySettings?.stripe_webhook_secret_mask
+                                ? "Leave blank to keep saved whsec_"
+                                : "whsec_xxxxxxxxxxxxxxxx"
+                            }
+                            value={stripeWhSecret}
+                            onChange={(e) => setStripeWhSecret(e.target.value)}
+                          />
+                        </label>
+                        {paySettings?.webhook_url_stripe ? (
+                          <div className="webhook-copy-row">
+                            <span className="mono small">{paySettings.webhook_url_stripe}</span>
+                            <button
+                              type="button"
+                              className="link-btn"
+                              onClick={() => copyWebhook(paySettings.webhook_url_stripe)}
+                            >
+                              Copy Webhook URL
+                            </button>
+                          </div>
+                        ) : null}
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="gw-col">
+                    <h4>
+                      <ShieldIcon size={15} /> Settlement Bank Account Reference
+                    </h4>
+                    <p className="muted small">
+                      Link this bank account inside your {selectedGw === "razorpay" ? "Razorpay" : "Stripe"} KYC
+                      dashboard; record your payout details here for operator settlement tracking.
+                    </p>
+                    <div className="gw-fields">
+                      <label className="field compact-field">
+                        <span>Beneficiary / Account Holder Name</span>
+                        <input
+                          type="text"
+                          placeholder="e.g. Rahul Razz"
+                          value={bankHolder}
+                          onChange={(e) => setBankHolder(e.target.value)}
+                        />
+                      </label>
+                      <div className="gw-inline-two">
+                        <label className="field compact-field">
+                          <span>Bank Name</span>
+                          <input
+                            type="text"
+                            placeholder="e.g. State Bank of India"
+                            value={bankName}
+                            onChange={(e) => setBankName(e.target.value)}
+                          />
+                        </label>
+                        <label className="field compact-field">
+                          <span>IFSC Code</span>
+                          <input
+                            type="text"
+                            placeholder="e.g. SBIN0018290"
+                            value={bankIfsc}
+                            onChange={(e) => setBankIfsc(e.target.value.toUpperCase())}
+                          />
+                        </label>
+                      </div>
+                      <div className="gw-inline-two">
+                        <label className="field compact-field">
+                          <span>Account Number (Masked / Last 4)</span>
+                          <input
+                            type="text"
+                            placeholder="XXXX-XXXX-4821"
+                            value={bankAcct}
+                            onChange={(e) => setBankAcct(e.target.value)}
+                          />
+                        </label>
+                        <label className="field compact-field">
+                          <span>Merchant UPI ID (Optional)</span>
+                          <input
+                            type="text"
+                            placeholder="merchant@okhdfcbank"
+                            value={settlementUpi}
+                            onChange={(e) => setSettlementUpi(e.target.value)}
+                          />
+                        </label>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="gw-actions-bar">
+                  <span className="muted small">
+                    Switching modes syncs across <code>sys2</code>, <code>sys3</code>, and <code>sys4</code> via
+                    PostgreSQL + Redis Pub/Sub.
+                  </span>
+                  <div className="row-actions">
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-sm"
+                      disabled={testingGw || savingSettings}
+                      onClick={() => void testGateway(selectedGw)}
+                    >
+                      {testingGw ? "Verifying API…" : `Test ${selectedGw === "razorpay" ? "Razorpay" : "Stripe"} Keys`}
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-sm"
+                      disabled={savingSettings}
+                      onClick={() => void savePaymentMode(selectedGw)}
+                    >
+                      {savingSettings
+                        ? "Saving…"
+                        : `Save & Activate ${selectedGw === "razorpay" ? "Razorpay" : "Stripe"}`}
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {testBanner ? (
+              <div className={`gw-test-banner ${testBanner.ok ? "is-ok" : "is-err"}`}>
+                {testBanner.ok ? <CheckIcon size={15} /> : <AlertIcon size={15} />}
+                <span>{testBanner.text}</span>
+              </div>
+            ) : null}
+          </section>
 
           <section className="admin-section">
             <div className="section-head compact">
@@ -300,9 +803,7 @@ export function AdminPage() {
                 </div>
                 <div className="metric-card flat">
                   <span className="eyebrow">Outcomes</span>
-                  <strong>
-                    {tripMetrics.confirmed_bookings} paid
-                  </strong>
+                  <strong>{tripMetrics.confirmed_bookings} paid</strong>
                   <span className="muted small">
                     {tripMetrics.failed_bookings} failed · {tripMetrics.expired_bookings} expired
                   </span>

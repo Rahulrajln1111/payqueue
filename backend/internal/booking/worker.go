@@ -24,6 +24,7 @@ func (s *Service) Start(ctx context.Context) {
 		go s.refundLoop(ctx)
 		go s.reconcileLoop(ctx)
 		go s.outboxLoop(ctx)
+		go s.settingsSyncLoop(ctx)
 	})
 }
 
@@ -344,7 +345,11 @@ func (s *Service) ProcessRefundsOnce(ctx context.Context) {
 			s.incMetric("pq_refunds_processed_total", map[string]string{"status": "failed"})
 			continue
 		}
-		res, err := s.gateway.Refund(ctx, r.PaymentID, r.AmountPaise, r.Reason)
+		gw, ok := s.GatewayFor(ctx, r.Gateway)
+		if !ok {
+			gw = s.ActiveGateway(ctx)
+		}
+		res, err := gw.Refund(ctx, r.PaymentID, r.AmountPaise, r.Reason)
 		if err != nil {
 			s.log.Error("gateway refund failed", "err", err, "refund_id", r.ID, "payment_id", r.PaymentID)
 			if recErr := s.store.RecordRefundAttempt(ctx, r.ID, err.Error()); recErr != nil {
@@ -390,7 +395,11 @@ func (s *Service) ReconcileOnce(ctx context.Context, olderThan time.Duration) {
 		return
 	}
 	for _, order := range orders {
-		status, paymentID, amount, err := s.gateway.Status(ctx, order.GatewayOrderID)
+		gw, ok := s.GatewayFor(ctx, order.Gateway)
+		if !ok {
+			gw = s.ActiveGateway(ctx)
+		}
+		status, paymentID, amount, err := gw.Status(ctx, order.GatewayOrderID)
 		if err != nil {
 			s.log.Warn("reconcile status", "err", err, "order_id", order.GatewayOrderID)
 			continue
@@ -561,5 +570,22 @@ func (s *Service) VerifyGatewayWebhook(ctx context.Context, raw []byte, headers 
 	for k, v := range headers {
 		httpHeader[k] = v
 	}
-	return s.gateway.VerifyWebhook(ctx, raw, httpHeader)
+	return s.ActiveGateway(ctx).VerifyWebhook(ctx, raw, httpHeader)
+}
+
+func (s *Service) settingsSyncLoop(ctx context.Context) {
+	pubsub := s.q.Subscribe(ctx, queue.EventChannel("payment_settings"))
+	defer func() { _ = pubsub.Close() }()
+	ch := pubsub.Channel()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case _, ok := <-ch:
+			if !ok {
+				return
+			}
+			s.InvalidateGatewayCache()
+		}
+	}
 }

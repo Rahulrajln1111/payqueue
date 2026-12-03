@@ -3602,3 +3602,165 @@ img {
   font-weight: 600;
   color: var(--ink);
 }
+
+
+/* ---------- Admin Payment Gateway & Bank Settlement Panel ---------------- */
+
+.gateway-panel {
+  padding: 20px;
+  margin-top: 22px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.gw-mode-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 12px;
+}
+
+.gw-mode-card {
+  text-align: left;
+  background: var(--surface-2);
+  border: 1.5px solid var(--line);
+  border-radius: 13px;
+  padding: 14px;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  transition:
+    border-color 0.15s ease,
+    background 0.15s ease,
+    box-shadow 0.15s ease;
+}
+
+.gw-mode-card:hover {
+  border-color: var(--line-strong);
+}
+
+.gw-mode-card.is-selected {
+  background: var(--surface);
+  border-color: var(--teal);
+  box-shadow: 0 0 0 3px rgba(15, 118, 110, 0.12);
+}
+
+.gw-mode-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.gw-mode-top strong {
+  font-size: 13.5px;
+}
+
+.gw-config-box {
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 13px;
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.sim-info-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
+.gw-two-col {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 20px;
+}
+
+.gw-col {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.gw-col h4 {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 14px;
+}
+
+.gw-fields {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.gw-fields input {
+  padding: 8px 10px;
+  font-size: 13px;
+  border-radius: 9px;
+}
+
+.gw-inline-two {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.webhook-copy-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  background: var(--surface);
+  border: 1px dashed var(--line-strong);
+  border-radius: 9px;
+  padding: 7px 10px;
+  flex-wrap: wrap;
+}
+
+.gw-actions-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+  flex-wrap: wrap;
+}
+
+.gw-test-banner {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.gw-test-banner.is-ok {
+  background: var(--green-soft);
+  border: 1px solid rgba(4, 120, 87, 0.25);
+  color: var(--green);
+}
+
+.gw-test-banner.is-err {
+  background: var(--red-soft);
+  border: 1px solid #fecaca;
+  color: var(--red);
+}
+
+@media (max-width: 900px) {
+  .gw-mode-grid,
+  .gw-two-col,
+  .gw-inline-two {
+    grid-template-columns: 1fr;
+  }
+}

@@ -16,8 +16,9 @@ import (
 //  4. the state transition itself is idempotent in Postgres.
 func (s *Server) handleWebhook(w http.ResponseWriter, r *http.Request) {
 	gatewayName := r.PathValue("gateway")
-	if gatewayName != s.svc.Gateway().Name() {
-		writeError(w, r, http.StatusNotFound, "NOT_FOUND", "No such gateway endpoint.")
+	gw, ok := s.svc.GatewayFor(r.Context(), gatewayName)
+	if !ok {
+		writeError(w, r, http.StatusNotFound, "NOT_FOUND", "No such configured gateway endpoint.")
 		return
 	}
 	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
@@ -25,7 +26,7 @@ func (s *Server) handleWebhook(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, http.StatusBadRequest, "INVALID_BODY", "Could not read the webhook body.")
 		return
 	}
-	event, err := s.svc.Gateway().VerifyWebhook(r.Context(), raw, r.Header)
+	event, err := gw.VerifyWebhook(r.Context(), raw, r.Header)
 	if errors.Is(err, payment.ErrSignatureInvalid) {
 		s.log.Warn("webhook signature rejected", "gateway", gatewayName, "remote", s.clientIP(r))
 		writeError(w, r, http.StatusUnauthorized, "SIGNATURE_INVALID", "Webhook signature verification failed.")

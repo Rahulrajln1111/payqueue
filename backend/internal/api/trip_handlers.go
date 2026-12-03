@@ -50,7 +50,7 @@ func (s *Server) handleGetTrip(w http.ResponseWriter, r *http.Request) {
 		"trip":        trip,
 		"seats":       seats,
 		"server_time": time.Now().UTC(),
-		"gateway":     s.svc.Gateway().Name(),
+		"gateway":     s.svc.ActiveGateway(r.Context()).Name(),
 	})
 }
 
@@ -74,7 +74,7 @@ func (s *Server) handleSeats(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleMeta(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"service":     "payqueue",
-		"gateway":     s.svc.Gateway().Name(),
+		"gateway":     s.svc.ActiveGateway(r.Context()).Name(),
 		"dev_mode":    s.cfg.DevMode,
 		"hold_ttl":    s.cfg.HoldTTL.Seconds(),
 		"max_seats":   s.cfg.MaxSeatsPerUser,
