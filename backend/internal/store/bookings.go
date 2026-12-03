@@ -338,24 +338,21 @@ func (s *Store) PromoteBooking(ctx context.Context, in PromotionInput) (*Promoti
 			return ErrConflict
 		}
 
-		// Per-booking cap (default 6) and total per-user trip cap across repeat bookings (2x per-booking).
-		var already int
+		// RedBus style: cap a single unpaid checkout hold at maxPerBooking (default 6) to
+		// prevent unpaid hold-TTL hoarding, while allowing unlimited repeat bookings once CONFIRMED.
+		var activeHeld int
 		var maxPerBooking int
 		if err := tx.QueryRow(ctx, `
 			SELECT COALESCE((SELECT sum(seat_count) FROM bookings
 			                 WHERE trip_id = $1 AND user_id = $2 AND id <> $3
-			                   AND state IN ('SEAT_HELD', 'PAYMENT_PENDING', 'CONFIRMED')), 0),
+			                   AND state IN ('SEAT_HELD', 'PAYMENT_PENDING')), 0),
 			       LEAST((SELECT max_seats_per_user FROM trips WHERE id = $1),
 			             COALESCE((SELECT max_seats_per_booking FROM users WHERE id = $2), 6))`,
-			in.TripID, in.UserID, in.BookingID).Scan(&already, &maxPerBooking); err != nil {
+			in.TripID, in.UserID, in.BookingID).Scan(&activeHeld, &maxPerBooking); err != nil {
 			return err
 		}
-		maxTotalPerTrip := maxPerBooking * 2
 		want := b.SeatCount
-		if want > maxPerBooking {
-			want = maxPerBooking
-		}
-		if allowed := maxTotalPerTrip - already; want > allowed {
+		if allowed := maxPerBooking - activeHeld; want > allowed {
 			want = allowed
 		}
 		if want <= 0 {

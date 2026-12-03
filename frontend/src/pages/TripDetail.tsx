@@ -385,7 +385,7 @@ export function TripPage() {
 
           <div className="seat-section-foot">
             <span>
-              <SeatIcon size={15} /> Up to {perBookingLimit} seats per booking ({perBookingLimit * 2} max per rider)
+              <SeatIcon size={15} /> Up to {perBookingLimit} seats per booking · Unlimited repeat bookings once paid
             </span>
             <span>
               <LockIcon size={15} /> Compare-and-set locked in PostgreSQL · Free cancellation slabs before departure
@@ -567,10 +567,6 @@ export function TripPage() {
                     Every seat on this departure is currently sold out. Try another departure or check back for
                     cancellations.
                   </div>
-                ) : maxSeats <= 0 ? (
-                  <p className="muted small">
-                    You have reached the per-rider maximum ({perBookingLimit * 2} seats) on this departure.
-                  </p>
                 ) : (
                   <>
                     {selectedSeats.length === 0 ? (

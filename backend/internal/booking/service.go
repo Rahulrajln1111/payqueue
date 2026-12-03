@@ -216,18 +216,8 @@ func (s *Service) JoinQueue(ctx context.Context, tripID, userID string, req Join
 	if user.MaxSeatsPerBooking > 0 && user.MaxSeatsPerBooking < maxPerBooking {
 		maxPerBooking = user.MaxSeatsPerBooking
 	}
-	maxTotalPerTrip := maxPerBooking * 2
-	already, _ := s.store.UserHeldOrConfirmedSeats(ctx, tripID, userID)
-	remaining := maxTotalPerTrip - already
-	if remaining <= 0 {
-		return nil, store.ErrSeatLimit
-	}
-	allowedNow := maxPerBooking
-	if remaining < allowedNow {
-		allowedNow = remaining
-	}
-	if req.SeatCount > allowedNow {
-		req.SeatCount = allowedNow
+	if req.SeatCount > maxPerBooking {
+		req.SeatCount = maxPerBooking
 	}
 	if len(requested) > req.SeatCount {
 		requested = requested[:req.SeatCount]
@@ -380,15 +370,7 @@ func (s *Service) populateUserTripSummary(ctx context.Context, trip *domain.Trip
 		maxPerBooking = u.MaxSeatsPerBooking
 	}
 	st.MaxSeatsPerBooking = maxPerBooking
-	already, _ := s.store.UserHeldOrConfirmedSeats(ctx, trip.ID, userID)
-	rem := maxPerBooking*2 - already
-	if rem < 0 {
-		rem = 0
-	}
-	if rem > maxPerBooking {
-		rem = maxPerBooking
-	}
-	st.RemainingAllowance = rem
+	st.RemainingAllowance = maxPerBooking
 
 	confirmed, err := s.store.ConfirmedBookingsForUserTrip(ctx, trip.ID, userID)
 	if err != nil || len(confirmed) == 0 {
