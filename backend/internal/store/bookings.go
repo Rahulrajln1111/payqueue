@@ -1138,3 +1138,159 @@ func joinLabels(labels []string) string {
 	}
 	return out
 }
+
+
+type DemoResetResult struct {
+	AffectedTrips   []string `json:"affected_trips"`
+	ReleasedHolds   int      `json:"released_holds"`
+	ClearedWaiting  int      `json:"cleared_waiting"`
+	ResetSoldSeats  int      `json:"reset_sold_seats"`
+}
+
+// ResetDemoBookings releases synthetic demo.*@payqueue.dev holds and waiting entries
+// (either on one trip when tripID != "", or across all trips when tripID == "").
+// When fullTripReset is true (for a specific tripID in DEV_MODE), it resets all seats
+// on that trip back to AVAILABLE and reopens the sale for a fresh live demonstration.
+func (s *Store) ResetDemoBookings(ctx context.Context, tripID string, fullTripReset bool) (*DemoResetResult, error) {
+	if tripID != "" && !validUUID(tripID) {
+		return nil, ErrNotFound
+	}
+	out := &DemoResetResult{AffectedTrips: []string{}}
+	err := s.withTx(ctx, func(tx pgx.Tx) error {
+		var tripIDs []string
+		if tripID != "" {
+			if err := lockTrip(ctx, tx, tripID); err != nil {
+				return err
+			}
+			tripIDs = []string{tripID}
+		} else {
+			rows, err := tx.Query(ctx, `
+				SELECT DISTINCT b.trip_id::text
+				FROM bookings b
+				JOIN users u ON u.id = b.user_id
+				WHERE u.email LIKE 'demo.%@payqueue.dev'
+				  AND b.state IN ('QUEUED', 'WAITING', 'SEAT_HELD', 'PAYMENT_PENDING')`)
+			if err != nil {
+				return err
+			}
+			for rows.Next() {
+				var id string
+				if err := rows.Scan(&id); err != nil {
+					rows.Close()
+					return err
+				}
+				tripIDs = append(tripIDs, id)
+			}
+			rows.Close()
+			for _, id := range tripIDs {
+				if err := lockTrip(ctx, tx, id); err != nil {
+					return err
+				}
+			}
+		}
+		out.AffectedTrips = tripIDs
+		if len(tripIDs) == 0 {
+			return nil
+		}
+
+		if fullTripReset && tripID != "" {
+			sTag, err := tx.Exec(ctx, `
+				UPDATE seats
+				SET status = 'AVAILABLE', holder_user_id = NULL, booking_id = NULL,
+				    hold_expires_at = NULL, version = version + 1
+				WHERE trip_id = $1 AND status IN ('HELD', 'SOLD')`, tripID)
+			if err != nil {
+				return err
+			}
+			out.ResetSoldSeats = int(sTag.RowsAffected())
+			if _, err := tx.Exec(ctx, `
+				UPDATE booking_seats SET released_at = now()
+				WHERE trip_id = $1 AND released_at IS NULL`, tripID); err != nil {
+				return err
+			}
+			bTag, err := tx.Exec(ctx, `
+				UPDATE bookings
+				SET state = 'CANCELLED', failure_code = 'admin_trip_reset',
+				    cancellation_reason = 'Admin reset departure for fresh demo',
+				    hold_expires_at = NULL, cancelled_at = COALESCE(cancelled_at, now()),
+				    version = version + 1, updated_at = now()
+				WHERE trip_id = $1
+				  AND state IN ('QUEUED', 'WAITING', 'SEAT_HELD', 'PAYMENT_PENDING', 'CONFIRMED')`, tripID)
+			if err != nil {
+				return err
+			}
+			out.ReleasedHolds = int(bTag.RowsAffected())
+			if _, err := tx.Exec(ctx, `
+				UPDATE queue_entries SET state = 'LEFT', terminal_at = now()
+				WHERE trip_id = $1 AND state IN ('WAITING', 'ADMITTED')`, tripID); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, `
+				UPDATE trips SET status = 'OPEN', updated_at = now()
+				WHERE id = $1 AND status IN ('COMPLETE', 'CLOSED', 'SCHEDULED')`, tripID); err != nil {
+				return err
+			}
+			return nil
+		}
+
+		// Demo-only cleanup: release seats held by demo.*@payqueue.dev and cancel their waiting/held rows.
+		hTag, err := tx.Exec(ctx, `
+			UPDATE seats s
+			SET status = 'AVAILABLE', holder_user_id = NULL, booking_id = NULL,
+			    hold_expires_at = NULL, version = s.version + 1
+			FROM users u
+			WHERE s.holder_user_id = u.id
+			  AND u.email LIKE 'demo.%@payqueue.dev'
+			  AND s.status = 'HELD'
+			  AND s.trip_id::text = ANY($1)`, tripIDs)
+		if err != nil {
+			return err
+		}
+		out.ReleasedHolds = int(hTag.RowsAffected())
+
+		if _, err := tx.Exec(ctx, `
+			UPDATE booking_seats bs
+			SET released_at = now()
+			FROM bookings b
+			JOIN users u ON u.id = b.user_id
+			WHERE bs.booking_id = b.id
+			  AND bs.released_at IS NULL
+			  AND u.email LIKE 'demo.%@payqueue.dev'
+			  AND b.trip_id::text = ANY($1)
+			  AND b.state IN ('SEAT_HELD', 'PAYMENT_PENDING')`, tripIDs); err != nil {
+			return err
+		}
+
+		wTag, err := tx.Exec(ctx, `
+			UPDATE bookings b
+			SET state = 'CANCELLED', failure_code = 'admin_demo_reset',
+			    cancellation_reason = 'Cleared synthetic demo riders',
+			    hold_expires_at = NULL, cancelled_at = now(),
+			    version = b.version + 1, updated_at = now()
+			FROM users u
+			WHERE b.user_id = u.id
+			  AND u.email LIKE 'demo.%@payqueue.dev'
+			  AND b.trip_id::text = ANY($1)
+			  AND b.state IN ('QUEUED', 'WAITING', 'SEAT_HELD', 'PAYMENT_PENDING')`, tripIDs)
+		if err != nil {
+			return err
+		}
+		out.ClearedWaiting = int(wTag.RowsAffected()) - out.ReleasedHolds
+		if out.ClearedWaiting < 0 {
+			out.ClearedWaiting = 0
+		}
+
+		if _, err := tx.Exec(ctx, `
+			UPDATE queue_entries qe
+			SET state = 'LEFT', terminal_at = now()
+			FROM users u
+			WHERE qe.user_id = u.id
+			  AND u.email LIKE 'demo.%@payqueue.dev'
+			  AND qe.trip_id::text = ANY($1)
+			  AND qe.state IN ('WAITING', 'ADMITTED')`, tripIDs); err != nil {
+			return err
+		}
+		return nil
+	})
+	return out, err
+}

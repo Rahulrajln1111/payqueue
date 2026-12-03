@@ -972,3 +972,53 @@ func newIdempotencyKey() string {
 	}
 	return hex.EncodeToString(buf[:])
 }
+
+
+// ResetDemo clears synthetic demo.*@payqueue.dev riders (or performs a full trip reset
+// in DEV_MODE when fullTripReset is true), rebuilds Redis queue state from PostgreSQL,
+// and triggers immediate promotion for any real waiting riders.
+func (s *Service) ResetDemo(ctx context.Context, tripID string, fullTripReset bool, actorID string) (*store.DemoResetResult, error) {
+	res, err := s.store.ResetDemoBookings(ctx, tripID, fullTripReset)
+	if err != nil {
+		return nil, err
+	}
+	for _, tid := range res.AffectedTrips {
+		snap, sErr := s.store.QueueSnapshot(ctx, tid)
+		if sErr == nil {
+			waiting := make([]queue.WaitingItem, 0, len(snap.Waiting))
+			for _, w := range snap.Waiting {
+				waiting = append(waiting, queue.WaitingItem{
+					UserID:        w.UserID,
+					Token:         w.Token,
+					LBTimestampNs: w.LBTimestampNs,
+				})
+			}
+			slots := make([]queue.AdmittedSlot, 0, len(snap.Admitted))
+			for _, a := range snap.Admitted {
+				seats, _ := s.store.LiveBookingSeats(ctx, a.BookingID)
+				labels := make([]string, len(seats))
+				for i, st := range seats {
+					labels[i] = st.Label
+				}
+				exp := time.Time{}
+				if a.HoldExpiresAt != nil {
+					exp = *a.HoldExpiresAt
+				}
+				slots = append(slots, queue.AdmittedSlot{
+					BookingID: a.BookingID, UserID: a.UserID, Token: a.Token,
+					SeatCount: len(seats), Seats: labels, HoldExpiresAt: exp,
+				})
+			}
+			_ = s.q.Rebuild(ctx, tid, snap.MaxToken, waiting, slots)
+		}
+		_ = s.q.PublishTrip(ctx, tid, map[string]any{"type": "trip.updated", "trip_id": tid})
+		s.TriggerPromotion(tid)
+	}
+	_ = s.store.InsertAudit(ctx, actorID, tripID, "admin.demo_reset", map[string]any{
+		"full_reset":     fullTripReset,
+		"affected_trips": len(res.AffectedTrips),
+		"released_holds": res.ReleasedHolds,
+		"cleared_wait":   res.ClearedWaiting,
+	})
+	return res, nil
+}

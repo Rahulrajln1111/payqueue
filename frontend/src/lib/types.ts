@@ -295,6 +295,13 @@ export interface NotificationItem {
   read_at?: string | null;
 }
 
+export interface DemoResetResult {
+  affected_trips: string[];
+  released_holds: number;
+  cleared_waiting: number;
+  reset_sold_seats: number;
+}
+
 export interface Meta {
   service: string;
   gateway: string;

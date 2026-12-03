@@ -242,3 +242,49 @@ func (s *Server) handleTestPaymentSettings(w http.ResponseWriter, r *http.Reques
 	}
 	writeJSON(w, http.StatusOK, res)
 }
+
+
+type demoResetRequest struct {
+	FullTripReset bool `json:"full_trip_reset"`
+}
+
+func (s *Server) handleResetTripDemo(w http.ResponseWriter, r *http.Request) {
+	if !s.cfg.DevMode {
+		writeError(w, r, http.StatusNotFound, "NOT_FOUND", "No such endpoint.")
+		return
+	}
+	actor := userFrom(r.Context())
+	var req demoResetRequest
+	if r.ContentLength > 0 {
+		if err := decodeJSON(w, r, &req); err != nil {
+			writeError(w, r, http.StatusBadRequest, "INVALID_BODY", err.Error())
+			return
+		}
+	}
+	res, err := s.svc.ResetDemo(r.Context(), r.PathValue("id"), req.FullTripReset, actor.ID)
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		writeError(w, r, http.StatusNotFound, "TRIP_NOT_FOUND", "That trip does not exist.")
+		return
+	case err != nil:
+		s.log.Error("reset trip demo", "err", err)
+		writeError(w, r, http.StatusInternalServerError, "INTERNAL", "Could not reset demo bookings.")
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleResetAllDemo(w http.ResponseWriter, r *http.Request) {
+	if !s.cfg.DevMode {
+		writeError(w, r, http.StatusNotFound, "NOT_FOUND", "No such endpoint.")
+		return
+	}
+	actor := userFrom(r.Context())
+	res, err := s.svc.ResetDemo(r.Context(), "", false, actor.ID)
+	if err != nil {
+		s.log.Error("reset all demo", "err", err)
+		writeError(w, r, http.StatusInternalServerError, "INTERNAL", "Could not reset demo bookings.")
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}

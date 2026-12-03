@@ -3,6 +3,7 @@ import type {
   BookingView,
   CancellationPreview,
   CheckoutSession,
+  DemoResetResult,
   Meta,
   NotificationItem,
   Passenger,
@@ -204,6 +205,14 @@ export const api = {
       `/api/v1/admin/trips/${encodeURIComponent(tripId)}/demo-fill`,
       { users },
     ),
+  adminResetTripDemo: (tripId: string, fullTripReset = false) =>
+    request<DemoResetResult>(
+      "POST",
+      `/api/v1/admin/trips/${encodeURIComponent(tripId)}/reset-demo`,
+      { full_trip_reset: fullTripReset },
+    ),
+  adminResetAllDemo: () =>
+    request<DemoResetResult>("POST", "/api/v1/admin/demo-reset", {}),
   adminGetPaymentSettings: () =>
     request<{ settings: PaymentSettingsView }>("GET", "/api/v1/admin/payment-settings"),
   adminSavePaymentSettings: (body: PaymentSettingsUpdate) =>

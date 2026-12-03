@@ -189,6 +189,48 @@ export function AdminPage() {
     }
   };
 
+  const resetTripDemo = async (tripId: string, fullReset = false) => {
+    if (
+      fullReset &&
+      !window.confirm("Reset this entire bus back to 100% available seats (clears all holds, queue, and sold seats)?")
+    ) {
+      return;
+    }
+    setBusy(tripId);
+    try {
+      const res = await api.adminResetTripDemo(tripId, fullReset);
+      push(
+        fullReset
+          ? `Bus reset complete (${res.reset_sold_seats} seats restored to AVAILABLE).`
+          : `Cleared ${res.released_holds} demo holds and ${res.cleared_waiting} waiting bots.`,
+        "success",
+      );
+      await load();
+      if (selectedTrip === tripId) await showMetrics(tripId);
+    } catch (err) {
+      push(err instanceof ApiError ? err.message : "Could not reset demo riders.", "error");
+    } finally {
+      setBusy("");
+    }
+  };
+
+  const resetAllDemo = async () => {
+    if (!window.confirm("Clear all synthetic demo.* holds and waiting bots across every departure?")) return;
+    setBusy("all-demo");
+    try {
+      const res = await api.adminResetAllDemo();
+      push(
+        `Cleared ${res.released_holds} demo holds and ${res.cleared_waiting} waiting bots across ${res.affected_trips.length} trip(s).`,
+        "success",
+      );
+      await load();
+    } catch (err) {
+      push(err instanceof ApiError ? err.message : "Could not clear demo bots.", "error");
+    } finally {
+      setBusy("");
+    }
+  };
+
   const showMetrics = async (tripId: string) => {
     setSelectedTrip(tripId);
     try {
@@ -676,18 +718,30 @@ export function AdminPage() {
             <div className="section-head compact">
               <div>
                 <h2>Sales</h2>
-                <p className="muted small">Open a scheduled sale, then fill the queue to see promotion.</p>
+                <p className="muted small">
+                  Open a scheduled sale, simulate a surge, or reset demo bots / bus inventory in one click.
+                </p>
               </div>
-              <label className="inline-field">
-                Demo riders
-                <input
-                  type="number"
-                  min={1}
-                  max={500}
-                  value={demoCount}
-                  onChange={(event) => setDemoCount(Number(event.target.value) || 1)}
-                />
-              </label>
+              <div className="row-actions">
+                <label className="inline-field">
+                  Demo riders
+                  <input
+                    type="number"
+                    min={1}
+                    max={500}
+                    value={demoCount}
+                    onChange={(event) => setDemoCount(Number(event.target.value) || 1)}
+                  />
+                </label>
+                <button
+                  type="button"
+                  className="btn btn-danger-outline btn-sm"
+                  disabled={busy === "all-demo"}
+                  onClick={() => void resetAllDemo()}
+                >
+                  {busy === "all-demo" ? "Clearing…" : "Clear all demo bots"}
+                </button>
+              </div>
             </div>
 
             <div className="table-wrap card">
@@ -754,6 +808,26 @@ export function AdminPage() {
                           >
                             <UsersIcon size={14} /> +{demoCount} riders
                           </button>
+                          {trip.held_seats > 0 ? (
+                            <button
+                              type="button"
+                              className="btn btn-danger-outline btn-xs"
+                              disabled={busy === trip.id}
+                              onClick={() => void resetTripDemo(trip.id, false)}
+                            >
+                              Clear demo
+                            </button>
+                          ) : null}
+                          {trip.held_seats > 0 || trip.sold_seats > 0 || trip.status === "COMPLETE" ? (
+                            <button
+                              type="button"
+                              className="btn btn-ghost btn-xs"
+                              disabled={busy === trip.id}
+                              onClick={() => void resetTripDemo(trip.id, true)}
+                            >
+                              Reset bus
+                            </button>
+                          ) : null}
                           <button
                             type="button"
                             className="btn btn-ghost btn-xs"

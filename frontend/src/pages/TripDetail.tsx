@@ -373,6 +373,16 @@ export function TripPage() {
             </div>
           </div>
 
+          {trip.status === "OPEN" && trip.available_seats === 0 && trip.held_seats > 0 && !activeInQueue ? (
+            <div className="sale-note" style={{ marginBottom: 14 }}>
+              <ClockIcon size={15} />
+              <span>
+                All <strong>{trip.held_seats}</strong> unsold seats are currently in 5-minute checkouts. Click{" "}
+                <strong>Join queue</strong> on the right to enter the FIFO waiting room for the next released seat!
+              </span>
+            </div>
+          ) : null}
+
           <SeatMap
             seats={seats}
             selected={selected}
